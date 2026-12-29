@@ -1,942 +1,1577 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@color/surface_bg">
+    android:background="@color/vltd_surface">
 
-    <!-- Compact Top Bar: Portal Switcher + Quick Actions -->
     <LinearLayout
+        android:id="@+id/mainContentRoot"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:background="@color/brand_primary"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="4dp">
-
-        <com.google.android.material.button.MaterialButtonToggleGroup
-            android:id="@+id/portalToggleGroup"
-            android:layout_width="0dp"
-            android:layout_height="36dp"
-            android:layout_weight="1"
-            app:checkedButton="@id/btnPortalVahan"
-            app:selectionRequired="true"
-            app:singleSelection="true">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPortalVahan"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="Vahan"
-                android:textColor="@color/white"
-                android:textSize="12sp"
-                app:strokeColor="#66FFFFFF" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPortalGpsBull"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="GPSBull OTA"
-                android:textColor="@color/white"
-                android:textSize="12sp"
-                app:strokeColor="#66FFFFFF" />
-        </com.google.android.material.button.MaterialButtonToggleGroup>
-
-        <ImageButton
-            android:id="@+id/btnReloadPage"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Reload"
-            android:src="@drawable/ic_refresh" />
-
-        <ImageButton
-            android:id="@+id/btnSavedFiles"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Saved Files"
-            android:src="@drawable/ic_folder" />
-
-        <ImageButton
-            android:id="@+id/btnCheckUpdates"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Check for Updates"
-            android:src="@drawable/ic_update" />
-
-        <ImageButton
-            android:id="@+id/btnSettings"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Settings"
-            android:src="@drawable/ic_settings" />
-
-        <ImageButton
-            android:id="@+id/btnTogglePanel"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Toggle Automation Panel"
-            android:src="@drawable/ic_panel_toggle" />
-    </LinearLayout>
-
-    <!-- Live Status Banner (Always Visible) -->
-    <LinearLayout
-        android:id="@+id/statusBanner"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/status_info_bg"
-        android:gravity="center_vertical"
-        android:minHeight="34dp"
-        android:orientation="horizontal"
-        android:paddingHorizontal="10dp"
-        android:paddingVertical="4dp">
-
-        <View
-            android:id="@+id/sessionDot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/dot_status" />
-
-        <TextView
-            android:id="@+id/tvStatusMessage"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:text="Ready — Login on Vahan &amp; paste device details."
-            android:textColor="@color/status_info_fg"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnStopAutomation"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_marginStart="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="STOP"
-            android:textColor="@color/status_fail_fg"
-            android:textSize="11sp"
-            android:visibility="gone"
-            app:backgroundTint="@color/status_fail_bg" />
-
-        <TextView
-            android:id="@+id/tvPanelHint"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_status_chip"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="3dp"
-            android:text="Hide"
-            android:textColor="@color/text_primary"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Collapsible Automation Control Drawer -->
-    <LinearLayout
-        android:id="@+id/automationPanelContainer"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/card_bg"
-        android:elevation="3dp"
+        android:layout_height="match_parent"
+        android:background="@color/vltd_surface"
         android:orientation="vertical">
 
-        <com.google.android.material.tabs.TabLayout
-            android:id="@+id/workflowTabs"
-            android:layout_width="match_parent"
-            android:layout_height="38dp"
-            android:background="@color/card_bg"
-            app:tabIndicatorColor="@color/brand_primary"
-            app:tabIndicatorHeight="3dp"
-            app:tabMode="fixed"
-            app:tabSelectedTextColor="@color/brand_primary"
-            app:tabTextColor="@color/text_secondary">
-
-            <com.google.android.material.tabs.TabItem
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/workflow_add_vltd" />
-
-            <com.google.android.material.tabs.TabItem
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/workflow_activation" />
-
-            <com.google.android.material.tabs.TabItem
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/workflow_receipt" />
-        </com.google.android.material.tabs.TabLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/border_subtle" />
-
-        <androidx.core.widget.NestedScrollView
-            android:id="@+id/panelScrollView"
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fillViewport="false">
+            android:background="@color/vltd_toolbar"
+            android:theme="@style/ThemeOverlay.Material3.Dark.ActionBar"
+            app:menu="@menu/toolbar_menu"
+            app:subtitle="Vahan &amp; GPSBull OTA"
+            app:subtitleTextColor="#B0BEC5"
+            app:title="VLTD Automation"
+            app:titleTextColor="@color/vltd_on_primary" />
 
-            <FrameLayout
+        <!-- Persistent Alert Banner (matching CGM's clean red/amber notification card) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/persistentAlertBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="4dp"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/vltd_error_bg"
+            app:cardCornerRadius="8dp"
+            app:cardElevation="2dp"
+            app:strokeColor="@color/vltd_error"
+            app:strokeWidth="1.5dp">
+
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:padding="10dp">
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="8dp">
 
-                <!-- ==================== TAB 1: ADD NEW VLTD ==================== -->
                 <LinearLayout
-                    android:id="@+id/tabAddVltd"
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_weight="1"
                     android:orientation="vertical">
 
-                    <LinearLayout
+                    <TextView
+                        android:id="@+id/tvPersistentAlertTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="WhatsApp Device Details"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPasteDetails"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="30dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="10dp"
-                            android:text="Paste"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnClearDetails"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="30dp"
-                            android:layout_marginStart="6dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="10dp"
-                            android:text="Clear"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/CompactInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:hint="Paste message containing Vahan: GPSB4GA...">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/etRawDetails"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="top|start"
-                            android:inputType="textMultiLine"
-                            android:maxLines="3"
-                            android:minLines="2"
-                            android:textSize="12sp" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:hint="Extracted Vahan Serial">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etVahanSerial"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="textCapCharacters"
-                                android:maxLength="30"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
-                        </com.google.android.material.textfield.TextInputLayout>
-                    </LinearLayout>
+                        android:text="Alert"
+                        android:textColor="@color/vltd_error"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/tvParsedMeta"
+                        android:id="@+id/tvPersistentAlertBody"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="Maker: TRIPPLE7BULL | Model: GPSBULL-4G | Provider: Growspace"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                        android:layout_marginTop="2dp"
+                        android:maxLines="4"
+                        android:scrollbars="vertical"
+                        android:textColor="@color/vltd_text"
+                        android:textSize="12sp" />
+                </LinearLayout>
 
-                    <!-- Vehicle Registration Type Switch -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDismissAlert"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="OK"
+                    android:textColor="@color/vltd_error"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <FrameLayout
+            android:id="@+id/contentContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <!-- ==================== TAB 1: AUTOMATE ==================== -->
+            <ScrollView
+                android:id="@+id/tabAutomation"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/vltd_surface"
+                android:fillViewport="true">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <!-- Workflow Mode Switcher (CGM-style toggle group) -->
                     <com.google.android.material.button.MaterialButtonToggleGroup
-                        android:id="@+id/regTypeToggleGroup"
+                        android:id="@+id/toggleWorkflowMode"
                         android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="8dp"
-                        app:checkedButton="@id/btnOldVehicle"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="12dp"
+                        app:checkedButton="@id/btnModeAddVltd"
                         app:selectionRequired="true"
                         app:singleSelection="true">
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnOldVehicle"
+                            android:id="@+id/btnModeAddVltd"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:text="Old Vehicle"
+                            android:text="Add VLTD"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnNewVehicle"
+                            android:id="@+id/btnModeActivation"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minHeight="0dp"
-                            android:text="New Vehicle"
+                            android:text="Activation"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnModeReceipt"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Receipt"
                             android:textSize="12sp" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
 
-                    <!-- Old Vehicle Fields -->
-                    <LinearLayout
-                        android:id="@+id/layoutOldVehicle"
+                    <!-- Portal Session Card (matches CGM's "Mobile Portal Session" card) -->
+                    <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical">
+                        android:layout_marginBottom="12dp"
+                        app:cardBackgroundColor="@color/vltd_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/vltd_outline"
+                        app:strokeWidth="1dp">
 
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:hint="Vehicle Registration No (e.g. GJ06BX6624)">
+                            android:orientation="vertical"
+                            android:padding="14dp">
 
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etOldRegNo"
+                            <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:inputType="textCapCharacters"
-                                android:maxLength="10"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="Portal Sessions"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnStopAutomation"
+                                    style="@style/Widget.Material3.Button.TonalButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="32dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:minWidth="0dp"
+                                    android:minHeight="0dp"
+                                    android:paddingHorizontal="10dp"
+                                    android:text="STOP"
+                                    android:textColor="@color/vltd_error"
+                                    android:textSize="11sp"
+                                    android:visibility="gone"
+                                    app:backgroundTint="@color/vltd_error_bg" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/tvSessionBadge"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="CAPTCHA Login Required (tap Open Browser)"
+                                    android:textColor="@color/vltd_warning"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnVerifySession"
+                                    style="@style/Widget.Material3.Button.TextButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:minWidth="0dp"
+                                    android:paddingHorizontal="8dp"
+                                    android:text="Verify"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnOpenLoginBrowser"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Open Browser"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnQuickVahan"
+                                    style="@style/Widget.Material3.Button.TonalButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:text="Vahan Login"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnQuickGpsBull"
+                                    style="@style/Widget.Material3.Button.TonalButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:text="GPSBull OTA"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switchAutoOpenBrowser"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:checked="true"
+                                android:text="Auto-open Browser on Save / OTP / Login"
+                                android:textColor="@color/vltd_text"
                                 android:textSize="13sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-                    </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
 
-                    <!-- New Vehicle Fields -->
+                    <!-- ============ SECTION 1: ADD NEW VLTD ============ -->
                     <LinearLayout
-                        android:id="@+id/layoutNewVehicle"
+                        android:id="@+id/sectionAddVltd"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
+                        android:orientation="vertical">
 
-                        <LinearLayout
+                        <com.google.android.material.card.MaterialCardView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:orientation="horizontal">
+                            android:layout_marginBottom="12dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
 
-                            <com.google.android.material.textfield.TextInputLayout
-                                style="@style/CompactInput"
-                                android:layout_width="0dp"
+                            <LinearLayout
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1.5"
-                                android:hint="Chassis No*">
+                                android:orientation="vertical"
+                                android:padding="14dp">
 
-                                <com.google.android.material.textfield.TextInputEditText
-                                    android:id="@+id/etChassisNo"
+                                <LinearLayout
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:inputType="textCapCharacters"
-                                    android:maxLength="30"
-                                    android:textSize="12sp" />
-                            </com.google.android.material.textfield.TextInputLayout>
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
 
-                            <com.google.android.material.textfield.TextInputLayout
-                                style="@style/CompactInput"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:hint="Engine Last 5*">
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="GPSBull AI Details"
+                                        android:textColor="@color/vltd_text"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
 
-                                <com.google.android.material.textfield.TextInputEditText
-                                    android:id="@+id/etEngineLast5"
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnPasteDetails"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Paste" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnClearDetails"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Clear" />
+                                </LinearLayout>
+
+                                <LinearLayout
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:inputType="textCapCharacters"
-                                    android:maxLength="5"
-                                    android:textSize="12sp" />
-                            </com.google.android.material.textfield.TextInputLayout>
-                        </LinearLayout>
+                                    android:layout_marginTop="4dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
 
-                        <LinearLayout
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:hint="IMEI for GPSBull (+91 8796164767)">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etLookupImei"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="number"
+                                            android:maxLength="22"
+                                            android:singleLine="true"
+                                            android:textSize="13sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnFetchGpsBull"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="8dp"
+                                        android:text="Ask Bot" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:layout_marginBottom="8dp"
+                                    android:text="Tip: Tap Ask Bot to open GPSBull AI, copy the reply &amp; tap Paste."
+                                    android:textColor="@color/vltd_muted"
+                                    android:textSize="11sp" />
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="Paste *Details* ✓ block containing Vahan: GPSB4GA...">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etRawDetails"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:gravity="top|start"
+                                        android:inputType="textMultiLine"
+                                        android:maxLength="50000"
+                                        android:maxLines="7"
+                                        android:minLines="4"
+                                        android:textSize="13sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:hint="Vahan Serial Number (auto-extracted)">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etVahanSerial"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:inputType="textCapCharacters"
+                                        android:maxLength="30"
+                                        android:singleLine="true"
+                                        android:textSize="14sp"
+                                        android:textStyle="bold" />
+                                </com.google.android.material.textfield.TextInputLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <!-- Vehicle Details Card -->
+                        <com.google.android.material.card.MaterialCardView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
+                            android:layout_marginBottom="12dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
 
-                            <com.google.android.material.textfield.TextInputLayout
-                                style="@style/CompactDropdown"
-                                android:layout_width="0dp"
+                            <LinearLayout
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:hint="State (Default Gujarat)">
+                                android:orientation="vertical"
+                                android:padding="14dp">
 
-                                <AutoCompleteTextView
-                                    android:id="@+id/actvState"
+                                <LinearLayout
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:inputType="text"
-                                    android:textSize="12sp" />
-                            </com.google.android.material.textfield.TextInputLayout>
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
 
-                            <com.google.android.material.textfield.TextInputLayout
-                                style="@style/CompactDropdown"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1.2"
-                                android:hint="Select RTO*">
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Vehicle Details"
+                                        android:textColor="@color/vltd_text"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
 
-                                <AutoCompleteTextView
-                                    android:id="@+id/actvRto"
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnVehiclePaste"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Paste" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnVehicleClear"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Clear" />
+                                </LinearLayout>
+
+                                <com.google.android.material.button.MaterialButtonToggleGroup
+                                    android:id="@+id/regTypeToggleGroup"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:inputType="text"
-                                    android:textSize="12sp" />
-                            </com.google.android.material.textfield.TextInputLayout>
-                        </LinearLayout>
-                    </LinearLayout>
+                                    android:layout_marginTop="4dp"
+                                    app:checkedButton="@id/btnOldVehicle"
+                                    app:selectionRequired="true"
+                                    app:singleSelection="true">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnOldVehicle"
+                                        style="@style/Widget.Material3.Button.OutlinedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Old Vehicle"
+                                        android:textSize="12sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnNewVehicle"
+                                        style="@style/Widget.Material3.Button.OutlinedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="New Vehicle"
+                                        android:textSize="12sp" />
+                                </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                                <LinearLayout
+                                    android:id="@+id/layoutOldVehicle"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:orientation="vertical">
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:hint="Vehicle Reg No (e.g., GJ06BX6624)">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etOldRegNo"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="textCapCharacters"
+                                            android:maxLength="10"
+                                            android:singleLine="true"
+                                            android:textSize="14sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:id="@+id/layoutNewVehicle"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:orientation="vertical"
+                                    android:visibility="gone">
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:hint="Vehicle Chassis No*">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etChassisNo"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="textCapCharacters"
+                                            android:maxLength="30"
+                                            android:singleLine="true"
+                                            android:textSize="14sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:hint="Vehicle Engine No (LAST 5 DIGITS)*">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etEngineLast5"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="textCapCharacters"
+                                            android:maxLength="5"
+                                            android:singleLine="true"
+                                            android:textSize="14sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:hint="Vehicle State (default Gujarat)">
+
+                                        <AutoCompleteTextView
+                                            android:id="@+id/actvState"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="text"
+                                            android:textSize="13sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:hint="Select RTO* (38 Gujarat RTOs)">
+
+                                        <AutoCompleteTextView
+                                            android:id="@+id/actvRto"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="text"
+                                            android:textSize="13sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <!-- Monospace Parsed Mapping Preview Card (exact CGM signature UX!) -->
+                        <com.google.android.material.card.MaterialCardView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="14dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Parsed Mapping Preview"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvParsedPreview"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:fontFamily="monospace"
+                                    android:lineSpacingExtra="2dp"
+                                    android:text="Maker    : TRIPPLE7BULL INNOVATIONS PVT LTD\nModel    : GPSBULL-4G\nProvider : Growspace\nSerial   : (paste details above)"
+                                    android:textColor="@color/vltd_muted"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnRunAddVltd"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:text="Run Add VLTD → Get Details"
-                            android:textSize="12sp" />
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:text="Start Add VLTD → Get Details"
+                            android:textSize="15sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnCaptureScreenshot"
                             style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="Capture Portal Error Screenshot"
+                            android:textSize="13sp" />
+                    </LinearLayout>
+
+                    <!-- ============ SECTION 2: VLTD ACTIVATION & OTA ============ -->
+                    <LinearLayout
+                        android:id="@+id/sectionActivation"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Activation &amp; GPSBull OTA Input"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:hint="Vehicle Reg / Chassis No*">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etActVehicleNo"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:inputType="textCapCharacters"
+                                        android:singleLine="true"
+                                        android:textSize="14sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1.3"
+                                        android:hint="Target IMEI (15 digits)">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etActImei"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="number"
+                                            android:maxLength="15"
+                                            android:singleLine="true"
+                                            android:textSize="13sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="8dp"
+                                        android:layout_weight="0.8"
+                                        android:hint="ACTV Code">
+
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etActvCode"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:inputType="number"
+                                            android:maxLength="6"
+                                            android:singleLine="true"
+                                            android:textSize="13sp" />
+                                    </com.google.android.material.textfield.TextInputLayout>
+                                </LinearLayout>
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:hint="Customer Name (for final 7/7 OTP form)">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etCustomerName"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:inputType="textPersonName|textCapWords"
+                                        android:singleLine="true"
+                                        android:textSize="13sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:hint="Customer Mobile (10 digits)">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etCustomerMobile"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:inputType="phone"
+                                        android:maxLength="10"
+                                        android:singleLine="true"
+                                        android:textSize="13sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <com.google.android.material.materialswitch.MaterialSwitch
+                                    android:id="@+id/switchAutoMonitor"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:checked="true"
+                                    android:text="Auto-poll live device packets until 7/7 green"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <!-- Live 7-Check Status Dashboard Card -->
+                        <com.google.android.material.card.MaterialCardView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="14dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Live 7-Check Activation Status"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:id="@+id/chipLogin"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="Login"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/chipPvt"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="PVT"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/chipHealth"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="Health"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/chipEmrOn"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="EMR ON"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:id="@+id/chipEmrOff"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="EMR OFF"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/chipEsim"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="E-SIM"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+
+                                    <TextView
+                                        android:id="@+id/chipActvSms"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:layout_weight="1.2"
+                                        android:background="@drawable/bg_status_chip"
+                                        android:gravity="center"
+                                        android:paddingVertical="6dp"
+                                        android:text="ACTV SMS"
+                                        android:textColor="@color/vltd_idle_fg"
+                                        android:textSize="11sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+
+                                <TextView
+                                    android:id="@+id/tvActivationDetail"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:fontFamily="monospace"
+                                    android:text="Tap Check Status to fetch live IMEI, E-SIM &amp; ACTV code."
+                                    android:textColor="@color/vltd_muted"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnRunEsimOta"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:text="Run E-SIM → OTA ACTV Flow"
+                            android:textSize="15sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCheckStatus"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:text="Check Status"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSendOtaOnly"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginHorizontal="2dp"
+                                android:layout_weight="1"
+                                android:text="Send OTA Only"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnFillFinalActivation"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:text="7/7 → OTP"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- ============ SECTION 3: RECEIPT & UPLOAD LETTER ============ -->
+                    <LinearLayout
+                        android:id="@+id/sectionReceipt"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="14dp"
+                            app:cardBackgroundColor="@color/vltd_card"
+                            app:cardCornerRadius="12dp"
+                            app:strokeColor="@color/vltd_outline"
+                            app:strokeWidth="1dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Fitment Receipt &amp; Upload Letter"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="Downloads receipt PDF renamed with the vehicle number at the end, then uploads it to Fitment Letter."
+                                    android:textColor="@color/vltd_muted"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:hint="Vehicle Reg / Chassis No*">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/etReceiptVehicleNo"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:inputType="textCapCharacters"
+                                        android:maxLength="30"
+                                        android:singleLine="true"
+                                        android:textSize="14sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <TextView
+                                    android:id="@+id/tvSelectedPdf"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:background="@color/vltd_surface"
+                                    android:ellipsize="middle"
+                                    android:fontFamily="monospace"
+                                    android:padding="10dp"
+                                    android:singleLine="true"
+                                    android:text="PDF: Not downloaded yet"
+                                    android:textColor="@color/vltd_text"
+                                    android:textSize="12sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnPickPdf"
+                                        style="@style/Widget.Material3.Button.OutlinedButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:text="Pick PDF"
+                                        android:textSize="12sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnOpenFilesFromReceipt"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="6dp"
+                                        android:layout_weight="1"
+                                        android:text="Saved Files"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnFullReceiptAndUpload"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:text="Download → Rename → Upload Letter"
+                            android:textSize="15sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnDownloadReceipt"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:text="1. Print &amp; Rename"
+                                android:textSize="12sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnUploadLetter"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:text="2. Upload Letter"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Bottom live status summary (matching CGM's tvLastStatus) -->
+                    <TextView
+                        android:id="@+id/tvLastStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="Ready — Login on Vahan (Browser tab), then start your workflow."
+                        android:textColor="@color/vltd_muted"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </ScrollView>
+
+            <!-- ==================== TAB 2: BUILT-IN PORTAL BROWSER ==================== -->
+            <LinearLayout
+                android:id="@+id/tabBrowser"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:visibility="invisible">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@color/vltd_browser_bar"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="6dp">
+
+                    <TextView
+                        android:id="@+id/tvBrowserStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Log in &amp; solve CAPTCHA here. Both sessions stay active."
+                        android:textColor="@color/vltd_text"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserBack"
+                            style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="6dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
+                            android:layout_height="36dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="8dp"
+                            android:text="Back"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserForward"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="8dp"
+                            android:text="Fwd"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserHome"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="8dp"
+                            android:text="Home"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserReload"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="8dp"
+                            android:text="Reload"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBackToAutomation"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
                             android:minWidth="0dp"
                             android:paddingHorizontal="10dp"
-                            android:text="Shot"
+                            android:text="Go Automate"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserVahan"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Vahan Session"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnBrowserGpsBull"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="GPSBull OTA"
                             android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- ==================== TAB 2: VLTD ACTIVATION & OTA ==================== -->
+                <ProgressBar
+                    android:id="@+id/webProgressBar"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="3dp"
+                    android:indeterminate="false"
+                    android:max="100"
+                    android:progressTint="@color/vltd_primary"
+                    android:visibility="gone" />
+
+                <FrameLayout
+                    android:id="@+id/webViewContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1">
+
+                    <WebView
+                        android:id="@+id/vahanWebView"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+
+                    <WebView
+                        android:id="@+id/gpsBullWebView"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:visibility="invisible" />
+                </FrameLayout>
+            </LinearLayout>
+
+            <!-- ==================== TAB 3: SETTINGS, UPDATES & ACTIVITY LOG ==================== -->
+            <ScrollView
+                android:id="@+id/tabSettings"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/vltd_surface"
+                android:fillViewport="true"
+                android:visibility="gone">
+
                 <LinearLayout
-                    android:id="@+id/tabActivation"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:visibility="gone">
+                    android:padding="16dp">
 
-                    <LinearLayout
+                    <!-- App Updates Card (exact CGM style) -->
+                    <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1.2"
-                            android:hint="Vehicle Reg / Chassis No*">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etActVehicleNo"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="textCapCharacters"
-                                android:textSize="12sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="0.8"
-                            android:hint="ACTV 6-Digit">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etActvCode"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="number"
-                                android:maxLength="6"
-                                android:textSize="12sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1.1"
-                            android:hint="Target IMEI (15 digits)">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etActImei"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="number"
-                                android:maxLength="15"
-                                android:textSize="12sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1"
-                            android:hint="Customer Name">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etCustomerName"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="textPersonName|textCapWords"
-                                android:textSize="12sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/CompactInput"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:hint="Customer Mobile (10 digits)">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etCustomerMobile"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="phone"
-                                android:maxLength="10"
-                                android:textSize="12sp" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.materialswitch.MaterialSwitch
-                            android:id="@+id/switchAutoMonitor"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:checked="true"
-                            android:text="Auto-Poll"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <!-- 7-Row Live Checklist Chips -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical">
+                        android:layout_marginBottom="14dp"
+                        app:cardBackgroundColor="@color/vltd_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/vltd_outline"
+                        app:strokeWidth="1dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:orientation="horizontal">
+                            android:orientation="vertical"
+                            android:padding="14dp">
 
                             <TextView
-                                android:id="@+id/chipLogin"
-                                android:layout_width="0dp"
+                                android:id="@+id/tvAppVersion"
+                                android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="Login"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
+                                android:text="App Updates (v1.1.0)"
+                                android:textColor="@color/vltd_text"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/chipPvt"
-                                android:layout_width="0dp"
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="PVT"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:layout_marginTop="8dp"
+                                android:hint="Optional GitHub Token (only for private repo)"
+                                app:endIconMode="password_toggle"
+                                app:endIconTint="@color/vltd_muted">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etGithubToken"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textPassword"
+                                    android:singleLine="true"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switchAutoCheckUpdates"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:checked="true"
+                                android:text="Auto-check for updates on app launch"
+                                android:textColor="@color/vltd_text"
+                                android:textSize="13sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnCheckUpdates"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:text="Check for Updates"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnOpenReleases"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:text="GitHub Releases"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
 
                             <TextView
-                                android:id="@+id/chipHealth"
-                                android:layout_width="0dp"
+                                android:id="@+id/tvUpdateStatus"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="Health"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/chipEmrOn"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="EMR ON"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:layout_marginTop="8dp"
+                                android:textColor="@color/vltd_muted"
+                                android:textSize="12sp" />
                         </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- GPSBull OTA Auto-Login Card -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="14dp"
+                        app:cardBackgroundColor="@color/vltd_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/vltd_outline"
+                        app:strokeWidth="1dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="3dp"
-                            android:orientation="horizontal">
+                            android:orientation="vertical"
+                            android:padding="14dp">
 
                             <TextView
-                                android:id="@+id/chipEmrOff"
-                                android:layout_width="0dp"
+                                android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="EMR OFF"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
+                                android:text="GPSBull OTA Login (Encrypted)"
+                                android:textColor="@color/vltd_text"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
 
                             <TextView
-                                android:id="@+id/chipEsim"
-                                android:layout_width="0dp"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="E-SIM"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:layout_marginTop="2dp"
+                                android:text="Saved encrypted on this phone via EncryptedSharedPreferences. Used only if your GPSBull session expires."
+                                android:textColor="@color/vltd_muted"
+                                android:textSize="11sp" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:hint="GPSBull Username / ID">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etGpsBullUser"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textNoSuggestions"
+                                    android:singleLine="true"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:hint="GPSBull Password"
+                                app:endIconMode="password_toggle"
+                                app:endIconTint="@color/vltd_muted">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etGpsBullPass"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textPassword"
+                                    android:singleLine="true"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSaveGpsBullLogin"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="Save GPSBull Login" />
 
                             <TextView
-                                android:id="@+id/chipActvSms"
-                                android:layout_width="0dp"
+                                android:id="@+id/tvGpsBullLoginStatus"
+                                android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1.2"
-                                android:background="@drawable/bg_status_chip"
-                                android:gravity="center"
-                                android:paddingVertical="3dp"
-                                android:text="ACTV SMS"
-                                android:textColor="@color/status_idle_fg"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
+                                android:layout_marginTop="6dp"
+                                android:textColor="@color/vltd_muted"
+                                android:textSize="12sp" />
                         </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
 
-                        <TextView
-                            android:id="@+id/tvActivationDetail"
+                    <!-- Workflow & Session Defaults Card -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="14dp"
+                        app:cardBackgroundColor="@color/vltd_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/vltd_outline"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="3dp"
-                            android:ellipsize="end"
-                            android:maxLines="2"
-                            android:text="Check status to fetch live IMEI, E-SIM &amp; ACTV code."
-                            android:textColor="@color/text_secondary"
-                            android:textSize="11sp" />
-                    </LinearLayout>
+                            android:orientation="vertical"
+                            android:padding="14dp">
 
-                    <!-- Action Buttons Row 1 -->
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Workflow &amp; Session Settings"
+                                android:textColor="@color/vltd_text"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:hint="GPSBull OTA State (exact spelling: Gujrat)">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etOtaState"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:singleLine="true"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:hint="Status Poll Interval (seconds, default 5)">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etPollSeconds"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="number"
+                                    android:singleLine="true"
+                                    android:textSize="13sp" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switchKeepAlive"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:checked="true"
+                                android:text="Vahan Session Keep-Alive (every 4 min)"
+                                android:textColor="@color/vltd_text"
+                                android:textSize="13sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnSaveWorkflowSettings"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:text="Save Settings"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnOpenSavedFiles"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:text="Saved Files"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Activity Log (matching CGM Automation's Settings log section) -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnCheckStatus"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="Check Status"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRunEsimOta"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1.35"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="E-SIM → OTA ACTV"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <!-- Action Buttons Row 2 -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnSendOtaOnly"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="Send OTA Only"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnFillFinalActivation"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1.2"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="7/7 Final Fill → OTP"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <!-- ==================== TAB 3: RECEIPT & UPLOAD ==================== -->
-                <LinearLayout
-                    android:id="@+id/tabReceipt"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:visibility="gone">
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/CompactInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:hint="Vehicle Reg / Chassis No (used in filename &amp; upload)">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/etReceiptVehicleNo"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="textCapCharacters"
-                            android:maxLength="30"
-                            android:textSize="13sp" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_status_chip"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:padding="8dp">
+                        android:orientation="horizontal">
 
                         <TextView
-                            android:id="@+id/tvSelectedPdf"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:ellipsize="middle"
-                            android:singleLine="true"
-                            android:text="PDF: Not downloaded yet"
-                            android:textColor="@color/text_primary"
-                            android:textSize="11sp" />
+                            android:text="Activity Log"
+                            android:textColor="@color/vltd_text"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnPickPdf"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:id="@+id/btnClearLogs"
+                            style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="28dp"
-                            android:layout_marginStart="6dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="8dp"
-                            android:text="Pick PDF"
-                            android:textSize="11sp" />
+                            android:layout_height="wrap_content"
+                            android:text="Clear Log" />
                     </LinearLayout>
 
-                    <LinearLayout
+                    <TextView
+                        android:id="@+id/tvAuditLogs"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnDownloadReceipt"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="1. Print &amp; Rename"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnUploadLetter"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:paddingHorizontal="6dp"
-                            android:text="2. Upload Letter"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnFullReceiptAndUpload"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="6dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="Auto: Download → Rename → Upload Letter"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/vltd_card"
+                        android:fontFamily="monospace"
+                        android:padding="12dp"
+                        android:text="No entries yet."
+                        android:textColor="@color/vltd_text"
                         android:textSize="12sp" />
                 </LinearLayout>
-            </FrameLayout>
-        </androidx.core.widget.NestedScrollView>
+            </ScrollView>
+        </FrameLayout>
 
-        <View
+        <com.google.android.material.bottomnavigation.BottomNavigationView
+            android:id="@+id/bottomNav"
             android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/border_subtle" />
+            android:layout_height="wrap_content"
+            android:background="@color/vltd_card"
+            app:itemIconTint="@color/bottom_nav_tint"
+            app:itemRippleColor="@color/vltd_primary_container"
+            app:itemTextColor="@color/bottom_nav_tint"
+            app:menu="@menu/bottom_nav_menu" />
     </LinearLayout>
-
-    <!-- Thin WebView Load Progress Bar -->
-    <ProgressBar
-        android:id="@+id/webProgressBar"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:max="100"
-        android:progressTint="@color/brand_primary"
-        android:visibility="gone" />
-
-    <!-- Dual Persistent WebViews Container -->
-    <FrameLayout
-        android:id="@+id/webViewContainer"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <WebView
-            android:id="@+id/vahanWebView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <WebView
-            android:id="@+id/gpsBullWebView"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone" />
-    </FrameLayout>
-</LinearLayout>
+</FrameLayout>

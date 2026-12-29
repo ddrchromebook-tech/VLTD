@@ -1,26 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.VLTDAutomation" parent="Theme.Material3.Light.NoActionBar">
-        <item name="colorPrimary">@color/brand_primary</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="colorPrimaryContainer">@color/brand_primary_light</item>
-        <item name="colorOnPrimaryContainer">@color/brand_primary_dark</item>
-        <item name="colorSecondary">@color/brand_accent</item>
-        <item name="android:statusBarColor">@color/brand_primary_dark</item>
-        <item name="android:windowBackground">@color/surface_bg</item>
-    </style>
-
-    <style name="CompactInput" parent="Widget.Material3.TextInputLayout.OutlinedBox.Dense">
-        <item name="boxCornerRadiusTopStart">8dp</item>
-        <item name="boxCornerRadiusTopEnd">8dp</item>
-        <item name="boxCornerRadiusBottomStart">8dp</item>
-        <item name="boxCornerRadiusBottomEnd">8dp</item>
-    </style>
-
-    <style name="CompactDropdown" parent="Widget.Material3.TextInputLayout.OutlinedBox.Dense.ExposedDropdownMenu">
-        <item name="boxCornerRadiusTopStart">8dp</item>
-        <item name="boxCornerRadiusTopEnd">8dp</item>
-        <item name="boxCornerRadiusBottomStart">8dp</item>
-        <item name="boxCornerRadiusBottomEnd">8dp</item>
+        <item name="colorPrimary">@color/vltd_primary</item>
+        <item name="colorOnPrimary">@color/vltd_on_primary</item>
+        <item name="colorPrimaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/vltd_toolbar</item>
+        <item name="colorSecondary">@color/vltd_primary_light</item>
+        <item name="colorOnSecondary">@color/vltd_on_primary</item>
+        <item name="colorSecondaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnSecondaryContainer">@color/vltd_toolbar</item>
+        <item name="colorSurface">@color/vltd_card</item>
+        <item name="colorSurfaceVariant">@color/vltd_browser_bar</item>
+        <item name="colorOutline">@color/vltd_outline</item>
+        <item name="android:colorBackground">@color/vltd_surface</item>
+        <item name="android:statusBarColor">@color/vltd_toolbar</item>
+        <item name="android:navigationBarColor">@color/vltd_card</item>
     </style>
 </resources>

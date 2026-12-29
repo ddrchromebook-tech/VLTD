@@ -126,4 +126,21 @@ class AppPreferences(context: Context) {
     var lastPdfPath: String
         get() = prefs.getString("draft_pdf_path", "") ?: ""
         set(value) = prefs.edit().putString("draft_pdf_path", value).apply()
+
+    // Persistent Activity Log (matching CGM Automation's Settings Activity Log)
+    fun getAuditLogs(): String = prefs.getString("audit_logs", "") ?: ""
+
+    fun appendAuditLog(entry: String) {
+        val current = getAuditLogs()
+        val lines = mutableListOf<String>()
+        lines.add(entry)
+        if (current.isNotBlank()) {
+            lines.addAll(current.lines().take(79))
+        }
+        prefs.edit().putString("audit_logs", lines.joinToString("\n").take(12_000)).apply()
+    }
+
+    fun clearAuditLogs() {
+        prefs.edit().remove("audit_logs").apply()
+    }
 }

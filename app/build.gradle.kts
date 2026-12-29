@@ -11,8 +11,8 @@ android {
         applicationId = "com.vltd.automation"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -39,6 +39,13 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.all {
+            it.maxHeapSize = "128m"
+            it.jvmArgs("-XX:+UseSerialGC", "-XX:MaxMetaspaceSize=128m")
+        }
     }
 }
 

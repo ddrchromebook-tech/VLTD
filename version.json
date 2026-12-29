@@ -1,0 +1,8 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "title": "VLTD Automation v1.0.0",
+  "changelog": "- Add New VLTD workflow (WhatsApp Vahan serial parser, IMEI/ICCID check + auto error screenshot, Growspace, Old/New Vehicle + Gujarat 38 RTOs)\n- VLTD Activation live 7-check dashboard + GPSBull OTA VLTD Activation (Gujrat) automation\n- Fitment Receipt auto-download & rename with vehicle number + Upload Fitment Letter\n- Dual persistent WebViews with Vahan keep-alive & In-app GitHub Update Checker",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/raw/main/VLTD-Automation-v1.0.0.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/latest"
+}

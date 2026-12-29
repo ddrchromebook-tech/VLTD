@@ -1,0 +1,16 @@
+# Android / Gradle build outputs
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+hs_err_*.log
+replay_pid*.log
+*.jks
+*.keystore

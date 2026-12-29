@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VLTD Automation</string>
+    <string name="tab_vahan">Vahan</string>
+    <string name="tab_gpsbull">GPSBull OTA</string>
+    <string name="workflow_add_vltd">1. Add VLTD</string>
+    <string name="workflow_activation">2. Activation</string>
+    <string name="workflow_receipt">3. Receipt</string>
+</resources>

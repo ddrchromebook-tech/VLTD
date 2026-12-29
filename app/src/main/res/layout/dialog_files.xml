@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/tvFilesSummary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Error screenshots (Pictures/VLTD_Errors) &amp; Fitment Receipts (Downloads/VLTD_Receipts)"
+        android:textColor="@color/text_secondary"
+        android:textSize="11sp" />
+
+    <ListView
+        android:id="@+id/lvSavedFiles"
+        android:layout_width="match_parent"
+        android:layout_height="340dp"
+        android:layout_marginTop="8dp"
+        android:divider="@color/border_subtle"
+        android:dividerHeight="1dp" />
+
+    <TextView
+        android:id="@+id/tvEmptyFiles"
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:gravity="center"
+        android:text="No screenshots or PDFs saved yet."
+        android:textColor="@color/text_secondary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+</LinearLayout>

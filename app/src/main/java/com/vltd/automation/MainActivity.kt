@@ -111,6 +111,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var selectedRtoLabel: String = ""
 
     private var isProgrammaticUpdate: Boolean = false
+    private var isSyncingBottomNav: Boolean = false
     private var lastKnownVahanSerial: String = ""
     private var lastBackPressMs: Long = 0L
     private var legacyStoragePermissionRequested: Boolean = false
@@ -827,17 +828,22 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         binding.bottomNav.setOnItemSelectedListener { item ->
+            if (isSyncingBottomNav) return@setOnItemSelectedListener true
             when (item.itemId) {
                 R.id.nav_automation -> {
-                    showMainTab(MainTab.AUTOMATION)
+                    showMainTab(MainTab.AUTOMATION, syncBottomNav = false)
                     true
                 }
                 R.id.nav_browser -> {
-                    showMainTab(MainTab.BROWSER)
+                    // Always return Browser tab to Vahan when user opens it manually
+                    if (currentJob?.isActive != true && activePortal != PortalTab.VAHAN) {
+                        switchPortalInternal(PortalTab.VAHAN)
+                    }
+                    showMainTab(MainTab.BROWSER, syncBottomNav = false)
                     true
                 }
                 R.id.nav_settings -> {
-                    showMainTab(MainTab.SETTINGS)
+                    showMainTab(MainTab.SETTINGS, syncBottomNav = false)
                     true
                 }
                 else -> false
@@ -854,36 +860,38 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
     private enum class MainTab { AUTOMATION, BROWSER, SETTINGS }
 
-    private fun showMainTab(tab: MainTab) {
+    private fun showMainTab(tab: MainTab, syncBottomNav: Boolean = true) {
         // Keep Browser tab INVISIBLE (not GONE) so WebViews stay live and measurable for screenshots
         binding.tabAutomation.visibility = if (tab == MainTab.AUTOMATION) View.VISIBLE else View.GONE
         binding.tabBrowser.visibility = if (tab == MainTab.BROWSER) View.VISIBLE else View.INVISIBLE
         binding.tabSettings.visibility = if (tab == MainTab.SETTINGS) View.VISIBLE else View.GONE
 
-        val desiredNavId = when (tab) {
-            MainTab.AUTOMATION -> R.id.nav_automation
-            MainTab.BROWSER -> R.id.nav_browser
-            MainTab.SETTINGS -> R.id.nav_settings
-        }
-        if (binding.bottomNav.selectedItemId != desiredNavId) {
-            binding.bottomNav.selectedItemId = desiredNavId
+        if (syncBottomNav) {
+            val desiredNavId = when (tab) {
+                MainTab.AUTOMATION -> R.id.nav_automation
+                MainTab.BROWSER -> R.id.nav_browser
+                MainTab.SETTINGS -> R.id.nav_settings
+            }
+            if (binding.bottomNav.selectedItemId != desiredNavId) {
+                isSyncingBottomNav = true
+                try {
+                    binding.bottomNav.selectedItemId = desiredNavId
+                } finally {
+                    isSyncingBottomNav = false
+                }
+            }
         }
     }
 
     private fun openBrowserPortal(portal: PortalTab) {
         switchPortalInternal(portal)
-        showMainTab(MainTab.BROWSER)
+        showMainTab(MainTab.BROWSER, syncBottomNav = true)
     }
 
     private fun switchPortalInternal(tab: PortalTab) {
         activePortal = tab
         binding.vahanWebView.visibility = if (tab == PortalTab.VAHAN) View.VISIBLE else View.INVISIBLE
         binding.gpsBullWebView.visibility = if (tab == PortalTab.GPSBULL) View.VISIBLE else View.INVISIBLE
-
-        val targetToggleId = if (tab == PortalTab.VAHAN) R.id.btnBrowserVahan else R.id.btnBrowserGpsBull
-        if (binding.toggleBrowserPortal.checkedButtonId != targetToggleId) {
-            binding.toggleBrowserPortal.check(targetToggleId)
-        }
 
         val activeWv = if (tab == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
         val prog = activeWv.progress
@@ -910,10 +918,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     // ==================== PORTAL SESSION CARD ====================
 
     private fun setupSessionCard() {
-        // Always open Vahan when user taps the login/Open Browser shortcut
+        // Always open Vahan when user taps Open Browser
         binding.btnOpenLoginBrowser.setOnClickListener { openBrowserPortal(PortalTab.VAHAN) }
-        binding.btnQuickVahan.setOnClickListener { openBrowserPortal(PortalTab.VAHAN) }
-        binding.btnQuickGpsBull.setOnClickListener { openBrowserPortal(PortalTab.GPSBULL) }
 
         binding.btnVerifySession.setOnClickListener {
             val url = binding.vahanWebView.url.orEmpty()
@@ -1387,13 +1393,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
         }
 
-        binding.btnSendOtaOnly.setOnClickListener {
-            val imei = binding.etActImei.text?.toString().orEmpty().trim()
-            val actv = binding.etActvCode.text?.toString().orEmpty().trim()
-            saveDraftInputs()
-            runExclusiveJob { engine.sendOtaVltdActivation(imei, actv) }
-        }
-
         binding.btnFillFinalActivation.setOnClickListener {
             val custName = binding.etCustomerName.text?.toString().orEmpty().trim()
             val custMobile = binding.etCustomerMobile.text?.toString().orEmpty().trim()
@@ -1473,11 +1472,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             updateBrowserNavButtons()
         }
         binding.btnBrowserHome.setOnClickListener {
-            if (activePortal == PortalTab.VAHAN) {
-                binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
-            } else {
-                binding.gpsBullWebView.loadUrl(VahanConstants.GPSBULL_OTA_SEND_URL)
-            }
+            switchPortalInternal(PortalTab.VAHAN)
+            binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
         }
         binding.btnBrowserReload.setOnClickListener {
             val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
@@ -1486,14 +1482,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.btnBrowserShot.setOnClickListener {
             capturePortalScreenshot(activePortal)
         }
-        binding.btnBackToAutomation.setOnClickListener { showMainTab(MainTab.AUTOMATION) }
-
-        binding.toggleBrowserPortal.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            val target = if (checkedId == R.id.btnBrowserGpsBull) PortalTab.GPSBULL else PortalTab.VAHAN
-            if (activePortal != target) {
-                switchPortalInternal(target)
+        binding.btnBackToAutomation.setOnClickListener {
+            if (currentJob?.isActive != true && activePortal != PortalTab.VAHAN) {
+                switchPortalInternal(PortalTab.VAHAN)
             }
+            showMainTab(MainTab.AUTOMATION, syncBottomNav = true)
         }
         updateBrowserNavButtons()
     }

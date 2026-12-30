@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VLTD Automation</string>
-    <string name="toolbar_subtitle">Vahan &amp; GPSBull OTA</string>
+    <string name="toolbar_subtitle">Vahan VLTD Portal</string>
 
     <!-- Bottom Navigation & Menus -->
     <string name="tab_automation">Automate</string>

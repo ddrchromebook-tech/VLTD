@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
-  "title": "VLTD Automation v1.2.0",
-  "changelog": "- Official Vahan Parivahan Leaf Green theme (#599F12) with redesigned adaptive, monochrome (Android 13+), and mdpi-xxxhdpi launcher icons\n- Android 15 (API 35) edge-to-edge insets support, always-visible live status strip, and Browser STOP & Shot controls\n- Hardened WebView origin allowlists, Vahan-only JS bridge, system-CA production network security, encrypted PII drafts, scoped FileProvider, and fail-closed update certificate & anti-downgrade verification\n- Upgraded Vahan & GPSBull OTA automation reliability: SelectCheckboxMenu Growspace fix, strict AJAX/BlockUI idle detection, pre-send OTA snapshot diffing with strict OK ACK matching, and POST/blob chunked Fitment Receipt PDF capture & upload\n- Substring-searchable Gujarat RTO dropdown, PixelCopy WebView error screenshots, MediaStore duplicate/pending cleanup, and Delete/Refresh in Saved Files",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.0/VLTD-Automation-v1.2.0.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/latest"
+  "versionCode": 4,
+  "versionName": "1.2.1",
+  "title": "VLTD Automation v1.2.1",
+  "changelog": "- Fixed instant StackOverflowError crash when opening Browser or Settings tab (BottomNavigationView re-entrancy fix)\n- Removed manual GPSBull OTA buttons/toggle from workspace — GPSBull OTA now stays 100% automated in the background during Activation flow\n- Cleaner, taller Vahan Browser screen and compact Portal Session card",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.1/VLTD-Automation-v1.2.1.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.1"
 }

@@ -12,17 +12,17 @@ object VahanConstants {
     const val VAHAN_UPLOAD_LETTER_URL = "$VAHAN_BASE/user/retrofitment/uploadretrofitmentletter.xhtml"
     const val VAHAN_LOGIN_URL = "$VAHAN_BASE/welcome.xhtml"
 
-    // Session expiry markers detected from live scan
+    // Session expiry markers detected from live scan (broader sessionExpire matches .xhtml & variants)
     val VAHAN_SESSION_EXPIRED_MARKERS = listOf(
         "welcome.xhtml",
-        "sessionExpire.xhtml",
+        "sessionExpire",
         "login.xhtml"
     )
 
     // GPSBull OTA Portal URLs
-    const val GPSBULL_OTA_SEND_URL = "https://iotportal.gpsbull.com:8443/ota/send"
-    const val GPSBULL_OTA_WORKSPACE_URL = "https://iotportal.gpsbull.com:8443/ota"
-    const val GPSBULL_API_COMMAND_LOGS = "https://bullaws.gpsbull.com:63443/api/v1/command-logs?limit=100"
+    const val GPSBULL_ORIGIN = "https://iotportal.gpsbull.com:8443"
+    const val GPSBULL_OTA_SEND_URL = "$GPSBULL_ORIGIN/ota/send"
+    const val GPSBULL_OTA_WORKSPACE_URL = "$GPSBULL_ORIGIN/ota"
 
     // Fixed / Default Dropdown Codes verified from live Vahan DOM
     const val MAKER_TRIPPLE7BULL_CODE = "150"
@@ -78,6 +78,9 @@ object VahanConstants {
         SelectOption("AN", "Andaman & Nicobar Island"),
         SelectOption("LD", "Lakshadweep")
     )
+
+    fun findStateLabel(code: String): String =
+        INDIAN_STATES.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) }?.label.orEmpty()
 
     // All 38 Gujarat RTOs verified directly from sldfittingDetails.xhtml (#offCd_input)
     val GUJARAT_RTOS: List<SelectOption> = listOf(

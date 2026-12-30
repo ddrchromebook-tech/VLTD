@@ -1,29 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Refined Dark Slate + Parivahan Emerald palette matching CGM Automation's clean UX -->
-    <color name="vltd_toolbar">#161E27</color>
-    <color name="vltd_primary">#0F6B46</color>
-    <color name="vltd_primary_light">#1F8A5B</color>
+    <!-- Vahan Parivahan VLTD Maker portal theme (pixel-verified from sessionExpire.xhtml & layout.css) -->
+    <color name="vltd_toolbar">#599F12</color>
+    <color name="vltd_toolbar_subtitle">#EAF7DC</color>
+    <color name="vltd_primary">#599F12</color>
+    <color name="vltd_primary_dark">#3D700A</color>
+    <color name="vltd_primary_pressed">#346503</color>
+    <color name="vltd_primary_light">#7FAF4E</color>
+    <color name="vltd_panel_header">#7FAF4E</color>
     <color name="vltd_on_primary">#FFFFFF</color>
-    <color name="vltd_primary_container">#E6F4EE</color>
-    <color name="vltd_surface">#F4F5F7</color>
-    <color name="vltd_card">#FFFFFF</color>
-    <color name="vltd_outline">#D0D5DD</color>
-    <color name="vltd_text">#18212B</color>
-    <color name="vltd_muted">#5F6B7A</color>
-    <color name="vltd_browser_bar">#ECEFF3</color>
-    <color name="vltd_success">#1F8A5B</color>
-    <color name="vltd_success_bg">#DCFCE7</color>
-    <color name="vltd_warning">#9A6700</color>
-    <color name="vltd_warning_bg">#FEF3C7</color>
-    <color name="vltd_error">#C4322B</color>
-    <color name="vltd_error_bg">#FDF2F2</color>
-    <color name="vltd_idle_bg">#E2E8F0</color>
-    <color name="vltd_idle_fg">#334155</color>
+    <color name="vltd_primary_container">#E6FBD1</color>
 
-    <!-- Kept for launcher background compatibility -->
-    <color name="brand_primary">#0F6B46</color>
-    <color name="border_subtle">#D0D5DD</color>
-    <color name="text_secondary">#5F6B7A</color>
-    <color name="status_idle_bg">#E2E8F0</color>
+    <!-- Saffron-peach accent from sldlogo_header.png ("Tracking Device" script) -->
+    <color name="vltd_accent_saffron">#FDB37D</color>
+    <color name="vltd_accent_saffron_dark">#B56A24</color>
+    <color name="vltd_accent_saffron_container">#FFF0E3</color>
+    <color name="vltd_on_saffron_container">#4E2600</color>
+
+    <!-- Surfaces, outlines & typography inks -->
+    <color name="vltd_surface">#F5F9F0</color>
+    <color name="vltd_card">#FFFFFF</color>
+    <color name="vltd_outline">#C2D9A6</color>
+    <color name="vltd_outline_subtle">#DCEAD0</color>
+    <color name="vltd_text">#193300</color>
+    <color name="vltd_muted">#4F5E47</color>
+    <color name="vltd_browser_bar">#EAF2E1</color>
+    <color name="vltd_link">#004C99</color>
+
+    <!-- Semantic status tokens (WCAG AA contrast aligned with PrimeFaces portal alerts) -->
+    <color name="vltd_success">#3D7A0A</color>
+    <color name="vltd_success_bg">#E6FBD1</color>
+    <color name="vltd_warning">#8F6500</color>
+    <color name="vltd_warning_bg">#FCF8E3</color>
+    <color name="vltd_error">#CD0A0A</color>
+    <color name="vltd_error_bg">#FEF1EC</color>
+    <color name="vltd_idle_bg">#E9EFE4</color>
+    <color name="vltd_idle_fg">#3A4A32</color>
 </resources>

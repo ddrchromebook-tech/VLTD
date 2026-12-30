@@ -1,40 +1,49 @@
 # VLTD Automation (Android APK)
 
-Android companion app for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan VLTD Maker** and **GPSBull OTA** workflows with a clean **CGM Automation-inspired UX** (`Automate` / `Browser` / `Settings` bottom navigation, dark slate toolbar, Material Cards, persistent alert banner, live Activity Log, and verified in-app GitHub updates).
+Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan VLTD Maker** and **GPSBull OTA** workflows with an official **Vahan Parivahan Leaf Green (`#599F12`) theme**, crisp adaptive + monochrome + full-density (`mdpi`–`xxxhdpi`) launcher icons, edge-to-edge Android 15 layout support, 3-tab Bottom Navigation (`Automate` / `Browser` / `Settings`), live Activity Log, and hardened GitHub updates.
 
-## Features (`v1.1.0`)
+## Features (`v1.2.0`)
 
-1. **Clean 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
-   - **Automate:** Mode toggle (`Add VLTD` | `Activation` | `Receipt`), live **Portal Sessions** status card, clean Material Cards with monospace previews, and full-width primary action CTAs.
-   - **Browser:** Full-screen built-in dual-session portal browser (`Vahan Session` + `GPSBull OTA`) kept alive in parallel (`INVISIBLE` tab mode so sessions never reload or drop, and error screenshots stay measurable).
-   - **Settings:** **App Updates** card, **GPSBull OTA Login** (encrypted on-device), **Workflow & Session Settings**, **Saved Files**, and persistent timestamped **Activity Log**.
+1. **Vahan Parivahan Theme & 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
+   - **Automate:** Mode toggle (`Add VLTD` | `Activation` | `Receipt`), live **Portal Sessions** card, Material Cards with sage-green accents, monospace parsed preview, substring-searchable State & Gujarat RTO dropdowns, and always-visible live status strip.
+   - **Browser:** Full-screen built-in dual-session portal browser (`Vahan` + `GPSBull OTA`) kept alive in parallel, with portal toggle indicator, in-browser **STOP** button, and 1-tap **Shot** screenshot capture (`PixelCopy` on API 26+).
+   - **Settings:** **App Updates** card, **GPSBull OTA Login** (encrypted on-device, never echoed back in cleartext), **Workflow & Session Settings** (with clear-secrets / clear-drafts controls), **Saved Files** manager (view/share/delete/select PDF), and sanitized timestamped **Activity Log**.
 
 2. **Add New VLTD (`sldfittingDetails.xhtml`):**
-   - **GPSBull AI `Ask Bot` shortcut (`+91 8796164767`):** Launches WhatsApp Business / WhatsApp directly with your IMEI to fetch `*Details*` quickly, then `Paste` auto-extracts `Vahan:`, `IMEI`, and `ICCID`.
-   - Live monospace **Parsed Mapping Preview** card (`TRIPPLE7BULL INNOVATIONS PVT LTD` | `GPSBULL-4G` | `Growspace` | Vehicle details).
-   - Auto-selects `ADD NEW VLTD` -> `TRIPPLE7BULL` -> `GPSBULL-4G` -> fills Serial & verifies IMEI/ICCID auto-fill.
-   - If IMEI/ICCID fails to auto-populate or an error appears, shows a **Persistent Alert Banner** and saves an error screenshot locally (`Pictures/VLTD_Errors/`).
-   - Auto-selects `Growspace`, fills **Old Vehicle** (`Reg No`) or **New Vehicle** (`Chassis No`, `Engine Last 5`, default `Gujarat` + 38 Gujarat RTOs), clicks `Get Details`, and auto-opens the **Browser** tab for manual **Save / Close / OTP**.
+   - **GPSBull AI `Ask Bot` shortcut (`+91 8796164767`):** Launches WhatsApp Business / WhatsApp directly with your IMEI to fetch `*Details*`, then `Paste` auto-extracts `Vahan:`, `IMEI`, and `ICCID` (handling WhatsApp bold formatting & invisible characters).
+   - Auto-selects `ADD NEW VLTD` -> `TRIPPLE7BULL` -> `GPSBULL-4G` -> fills Serial & verifies IMEI/ICCID auto-fill with PrimeFaces AJAX/BlockUI idle detection.
+   - Captures crisp error screenshots locally (`Pictures/VLTD_Errors/`) and alerts immediately on IMEI/ICCID or validation errors.
+   - Auto-selects `Growspace` (`SelectCheckboxMenu`), fills **Old Vehicle** (`Reg No`) or **New Vehicle** (`Chassis No`, `Engine Last 5`, default `Gujarat` + 38 Gujarat RTOs), clicks `Get Details`, and opens the **Browser** tab for manual **Save / Close / OTP**.
 
 3. **VLTD Activation & Official GPSBull OTA (`vltdactivation.xhtml` + `iotportal.gpsbull.com:8443/ota/send`):**
    - Live 7-check status dashboard (`Login`, `PVT`, `Health`, `EMR ON`, `EMR OFF`, `E-SIM`, `ACTV SMS`).
-   - Polls for `E-SIM Details` to turn green, extracts IMEI and the 6-digit `ACTV` code, sends the official `VLTD Activation` OTA command on GPSBull (`State: Gujrat`), and waits for `completed` + `OK` in Recent Commands.
-   - Monitors real device packets until all 7 checks turn green, then pre-fills the final checkboxes + Customer Name & Mobile and pauses for manual **OTP**.
+   - Polls for `E-SIM Details` to turn green, extracts IMEI and the 6-digit `ACTV` code, sends the official `VLTD Activation` OTA command on GPSBull (`State: Gujrat`), and verifies the **new** command row (`completed` + strict `OK` ACK via pre-send snapshot diffing).
+   - Monitors real device packets until all 7 checks turn green, then ticks consent checkboxes, pre-fills Customer Name & Mobile, and pauses for manual **OTP**.
 
 4. **Fitment Receipt Download, Rename & Upload (`fitmentReceipt.xhtml` + `uploadretrofitmentletter.xhtml`):**
-   - Downloads the Fitment Receipt PDF using active WebView cookies and saves it as `Downloads/VLTD_Receipts/Fitment_Receipt_<VEHICLE_NO>.pdf`.
-   - Automates selecting the matching vehicle on `Upload Fitment Letter`, attaching the renamed PDF, and submitting the upload.
+   - Captures the Fitment Receipt PDF (direct download, popup window, embedded PDF, or in-page POST/blob chunked transfer) with `%PDF-` magic-header & 15 MB cap validation, saving cleanly as `Downloads/VLTD_Receipts/Fitment_Receipt_<VEHICLE_NO>.pdf` (overwriting prior app-owned duplicates).
+   - Automates selecting the matching vehicle on `Upload Fitment Letter`, attaching the renamed PDF via one-shot `onShowFileChooser` / chunked DataTransfer fallback, and submitting the upload.
 
-5. **Hardened In-App Update Checker:**
-   - Top-right toolbar menu (`Check for Updates`) + **Settings → App Updates** card + silent launch check.
-   - Custom **Update Available** dialog showing version badge, release notes, live download progress, and 1-tap APK install.
-   - Security checks matching CGM's `UpdateManager`: trusted GitHub HTTPS host allowlist, no `Authorization` header forwarded to CDN redirects, 80 MB limit, ZIP + `AndroidManifest.xml` check, and SHA-256 **signing-certificate verification** against the installed APK.
+5. **Security & Hardening:**
+   - **Strict WebView Isolation:** `allowFileAccess=false`, `allowContentAccess=false`, no third-party cookies, strict HTTPS origin allowlists (`*.parivahan.gov.in` and `iotportal.gpsbull.com:8443` / `bullaws.gpsbull.com:63443`), and `@JavascriptInterface` bound exclusively to Vahan with per-call origin verification.
+   - **Encrypted Secrets & Backup Rules:** GPSBull credentials, optional GitHub token, and PII drafts are stored in `EncryptedSharedPreferences` (never written to plaintext disk fallback), excluded from cloud/D2D backup (`data_extraction_rules.xml` & `backup_rules.xml`), and masked in logs.
+   - **Hardened Networking & FileProvider:** Production `network_security_config.xml` trusts system CAs only (user CAs restricted to `<debug-overrides>`); `file_paths.xml` is scoped strictly to `vltd_errors/`, `vltd_receipts/`, and `updates/`.
+   - **Fail-Closed In-App Updater:** Repo-scoped GitHub HTTPS host allowlist, no `Authorization` header forwarded to CDN redirects, 80 MB cap, ZIP + `AndroidManifest.xml` validation, anti-downgrade versionCode check, and fail-closed SHA-256 signing-certificate verification.
+
+## Building & Verification
+Uses the bundled Gradle 8.13 wrapper (`JDK 17`, Android SDK `35`):
+```bash
+./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+./gradlew --no-daemon assembleRelease
+```
+- **Release Signing (Optional):** Provide `VLTD_KEYSTORE_PATH`, `VLTD_KEYSTORE_PASS`, `VLTD_KEY_ALIAS`, and `VLTD_KEY_PASS` via environment variables or a local (gitignored) `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Release builds enable R8 minification, resource shrinking, and v2+v3 APK signing.
 
 ## Latest Release
-- **APK:** [VLTD-Automation-v1.1.0.apk](VLTD-Automation-v1.1.0.apk) (also attached to GitHub Releases).
+- **APK:** [VLTD-Automation-v1.2.0.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
 
 ## Publishing a New Update
-1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and rebuild `assembleDebug`.
-2. Update `version.json` with the new `versionCode`, `versionName`, `changelog`, and `apkUrl`.
+1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and build with the **same signing keystore** (`assembleRelease` with release keystore configured, or `assembleDebug` only for internal testing).
+   - *Important:* Because the in-app updater enforces SHA-256 signing-certificate verification, migrating devices from a debug-signed APK to a release-signed keystore requires a one-time manual reinstall.
+2. Update `version.json` with the new `versionCode`, `versionName`, `changelog`, and GitHub Release `apkUrl`.
 3. Push to `main` and create a GitHub Release (e.g., `v1.2.0`) with the signed `.apk` attached.
    - *Note:* If this repository is **Private**, either make it **Public** for zero-config updates across phones, or enter a read-only GitHub token in **Settings → App Updates**.

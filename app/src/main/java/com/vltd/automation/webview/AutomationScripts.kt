@@ -1,16 +1,28 @@
 package com.vltd.automation.webview
 
+import com.vltd.automation.data.VahanConstants
 import org.json.JSONObject
 
 object AutomationScripts {
 
-    private fun q(value: String): String = JSONObject.quote(value)
+    /**
+     * JSON-quotes a string safely for injection into JS literals, including U+2028/U+2029
+     * line separators that cause SyntaxError on older Android 7-8 WebViews (API 24-27).
+     */
+    internal fun q(value: String): String =
+        JSONObject.quote(value)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+
+    // ==================== VAHAN IDLE, KEEP-ALIVE & ERROR INSPECTION ====================
 
     /**
-     * Checks whether PrimeFaces AJAX queue is idle AND BlockUI overlay is hidden.
+     * Checks whether DOM readyState is complete, PrimeFaces AJAX queue & jQuery.active are idle,
+     * AND no BlockUI / AjaxStatus overlay is visible (supports position: fixed overlays via rect).
      */
     fun isVahanIdleJs(): String = """
         (function() {
+            var docReady = document.readyState === 'complete';
             var queueEmpty = true;
             try {
                 if (window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue) {
@@ -23,17 +35,36 @@ object AutomationScripts {
             } catch (e) {}
             var buiVisible = false;
             try {
-                var blockers = document.querySelectorAll('.ui-blockui, .ui-blockui-content');
+                function isBoxVisible(el) {
+                    if (!el) return false;
+                    var st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                    if (parseFloat(st.opacity || '1') <= 0.01) return false;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }
+                var blockers = document.querySelectorAll('.ui-blockui, .ui-blockui-content, .ui-ajax-status-start');
                 for (var i = 0; i < blockers.length; i++) {
-                    var st = window.getComputedStyle(blockers[i]);
-                    if (st.display !== 'none' && st.visibility !== 'hidden' && blockers[i].offsetParent !== null) {
+                    if (isBoxVisible(blockers[i])) {
                         buiVisible = true;
                         break;
                     }
                 }
+                if (!buiVisible) {
+                    var statusPnl = document.getElementById('ajaxStatusPanel');
+                    if (statusPnl && isBoxVisible(statusPnl)) {
+                        var hasSpinner = statusPnl.classList.contains('ui-dialog') ||
+                            !!statusPnl.querySelector('img, .fa-spinner, .pi-spinner, .ui-icon-loading');
+                        if (hasSpinner) buiVisible = true;
+                    }
+                }
             } catch (e) {}
             return JSON.stringify({
-                idle: queueEmpty && jqActive === 0 && !buiVisible,
+                idle: docReady && queueEmpty && jqActive === 0 && !buiVisible,
+                readyState: document.readyState || '',
+                queueEmpty: queueEmpty,
+                jqActive: jqActive,
+                buiVisible: buiVisible,
                 url: window.location.href
             });
         })();
@@ -41,6 +72,7 @@ object AutomationScripts {
 
     /**
      * Gentle foreground keep-alive for Vahan HttpOnly JSESSIONID without disturbing current form state.
+     * Checks HTTP status, redirect URL markers (welcome/sessionExpire/login), and body expiry hints.
      */
     fun vahanKeepAliveJs(): String = """
         (function() {
@@ -50,10 +82,26 @@ object AutomationScripts {
                 cache: 'no-store'
             }).then(function(resp) {
                 var finalUrl = resp.url || '';
-                var expired = finalUrl.indexOf('welcome.xhtml') !== -1 || finalUrl.indexOf('sessionExpire.xhtml') !== -1;
-                if (window.AndroidBridge && window.AndroidBridge.onKeepAliveResult) {
-                    window.AndroidBridge.onKeepAliveResult(!expired, finalUrl);
+                var lowerUrl = finalUrl.toLowerCase();
+                var urlExpired = !resp.ok ||
+                    lowerUrl.indexOf('welcome.xhtml') !== -1 ||
+                    lowerUrl.indexOf('sessionexpire') !== -1 ||
+                    lowerUrl.indexOf('login.xhtml') !== -1;
+                if (urlExpired) {
+                    if (window.AndroidBridge && window.AndroidBridge.onKeepAliveResult) {
+                        window.AndroidBridge.onKeepAliveResult(false, finalUrl);
+                    }
+                    return;
                 }
+                return resp.text().then(function(body) {
+                    var head = (body || '').slice(0, 6000).toLowerCase();
+                    var bodyExpired = head.indexOf('sessionexpire') !== -1 ||
+                        head.indexOf('session has expired') !== -1 ||
+                        (head.indexOf('welcome.xhtml') !== -1 && head.indexOf('captcha') !== -1);
+                    if (window.AndroidBridge && window.AndroidBridge.onKeepAliveResult) {
+                        window.AndroidBridge.onKeepAliveResult(!bodyExpired, finalUrl);
+                    }
+                });
             }).catch(function(err) {
                 if (window.AndroidBridge && window.AndroidBridge.onKeepAliveResult) {
                     window.AndroidBridge.onKeepAliveResult(true, 'network_skip');
@@ -63,31 +111,122 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Inspects Vahan error banners (#msg .ui-messages-error, .ui-messages-warn, #primefacesmessagedlg).
+     * Inspects Vahan message banners, upload widget errors, growl notifications, and #primefacesmessagedlg,
+     * cleanly separating errors, warnings, and info/success notices by severity icon & CSS class.
      */
     fun readVahanErrorsJs(): String = """
         (function() {
             var errors = [];
-            var nodes = document.querySelectorAll('#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, #msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-error li, .ui-messages-warn li');
-            nodes.forEach(function(n) {
-                var t = (n.innerText || n.textContent || '').trim();
-                if (t && errors.indexOf(t) === -1) errors.push(t);
+            var warnings = [];
+            var infos = [];
+            function pushUnique(arr, text) {
+                var t = (text || '').replace(/\s+/g, ' ').trim();
+                if (t && arr.indexOf(t) === -1) arr.push(t);
+            }
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+
+            document.querySelectorAll(
+                '#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, .ui-messages-error li, ' +
+                '.ui-messages-fatal li, .ui-fileupload-content .ui-messages-error li, ' +
+                '.ui-fileupload-content .ui-messages-error-summary, .ui-fileupload-content .ui-messages-error-detail'
+            ).forEach(function(n) {
+                if (isVis(n)) pushUnique(errors, n.innerText || n.textContent);
             });
+
+            document.querySelectorAll(
+                '#msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-warn li'
+            ).forEach(function(n) {
+                if (isVis(n)) pushUnique(warnings, n.innerText || n.textContent);
+            });
+
+            document.querySelectorAll(
+                '#msg .ui-messages-info-summary, #msg .ui-messages-info-detail, .ui-messages-info li'
+            ).forEach(function(n) {
+                if (isVis(n)) pushUnique(infos, n.innerText || n.textContent);
+            });
+
+            document.querySelectorAll('.ui-growl-item-container .ui-growl-item').forEach(function(item) {
+                if (!isVis(item)) return;
+                var txt = (item.innerText || item.textContent || '').trim();
+                if (!txt) return;
+                if (item.querySelector('.ui-growl-image-error, .ui-growl-image-fatal')) {
+                    pushUnique(errors, txt);
+                } else if (item.querySelector('.ui-growl-image-warn')) {
+                    pushUnique(warnings, txt);
+                } else {
+                    pushUnique(infos, txt);
+                }
+            });
+
+            var dialogOpen = false;
+            var dialogSeverity = '';
+            var dialogText = '';
             var dlg = document.getElementById('primefacesmessagedlg');
-            if (dlg) {
-                var st = window.getComputedStyle(dlg);
-                if (st.display !== 'none' && st.visibility !== 'hidden') {
-                    var msg = (dlg.innerText || dlg.textContent || '').trim();
-                    if (msg) errors.push(msg);
+            if (dlg && isVis(dlg)) {
+                dialogOpen = true;
+                var contentEl = dlg.querySelector('.ui-dialog-content') || dlg;
+                dialogText = (contentEl.innerText || contentEl.textContent || '').replace(/\s+/g, ' ').trim();
+                var isInfoIcon = !!dlg.querySelector('.ui-messages-info-icon, .ui-icon-info');
+                var isWarnIcon = !!dlg.querySelector('.ui-messages-warn-icon, .ui-icon-alert');
+                var isErrIcon = !!dlg.querySelector('.ui-messages-error-icon, .ui-messages-fatal-icon');
+                var looksSuccess = /\b(success(?:fully)?|uploaded|saved|submitted|completed)\b/i.test(dialogText) &&
+                    !/\b(fail(?:ed)?|error|not\s+uploaded|not\s+saved|invalid|already)\b/i.test(dialogText);
+
+                if (isErrIcon) {
+                    dialogSeverity = 'error';
+                    pushUnique(errors, dialogText);
+                } else if (isInfoIcon || (!isWarnIcon && looksSuccess)) {
+                    dialogSeverity = 'info';
+                    pushUnique(infos, dialogText);
+                } else if (isWarnIcon) {
+                    dialogSeverity = 'warn';
+                    pushUnique(warnings, dialogText);
+                } else {
+                    dialogSeverity = 'error';
+                    pushUnique(errors, dialogText);
                 }
             }
-            var infoNodes = document.querySelectorAll('#msg .ui-messages-info-summary, #msg .ui-messages-info-detail');
-            var infos = [];
-            infoNodes.forEach(function(n) {
-                var t = (n.innerText || n.textContent || '').trim();
-                if (t && infos.indexOf(t) === -1) infos.push(t);
+
+            return JSON.stringify({
+                errors: errors,
+                warnings: warnings,
+                infos: infos,
+                dialogOpen: dialogOpen,
+                dialogSeverity: dialogSeverity,
+                dialogText: dialogText
             });
-            return JSON.stringify({ errors: errors, infos: infos });
+        })();
+    """.trimIndent()
+
+    /**
+     * Dismisses #primefacesmessagedlg if visibly open (used for stale or informational dialogs).
+     */
+    fun dismissPrimeFacesMessageDlgJs(): String = """
+        (function() {
+            var dlg = document.getElementById('primefacesmessagedlg');
+            if (!dlg) return 'NOT_OPEN';
+            var st = window.getComputedStyle(dlg);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return 'NOT_OPEN';
+            try {
+                if (window.PF && PF('primefacesmessagedlg') && typeof PF('primefacesmessagedlg').hide === 'function') {
+                    PF('primefacesmessagedlg').hide();
+                    return 'DISMISSED';
+                }
+            } catch (e) {}
+            var closeBtn = dlg.querySelector('.ui-dialog-titlebar-close, button');
+            if (closeBtn) {
+                closeBtn.click();
+                return 'DISMISSED';
+            }
+            dlg.style.display = 'none';
+            return 'DISMISSED';
         })();
     """.trimIndent()
 
@@ -95,15 +234,30 @@ object AutomationScripts {
 
     fun selectAddNewVltdRadioJs(): String = """
         (function() {
-            if (document.getElementById('kit_maker')) return 'ALREADY_OPEN';
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
             var radio = document.getElementById('rb:0');
+            var kitMaker = document.getElementById('kit_maker');
+            if (isVis(kitMaker) && (!radio || radio.checked)) {
+                return 'ALREADY_OPEN';
+            }
             if (!radio) return 'NOT_FOUND';
-            var box = radio.closest('.ui-radiobutton') ? radio.closest('.ui-radiobutton').querySelector('.ui-radiobutton-box') : null;
-            if (box) {
+            var wrap = radio.closest ? radio.closest('.ui-radiobutton') : null;
+            var box = wrap ? wrap.querySelector('.ui-radiobutton-box') : null;
+            if (box && isVis(box)) {
                 box.click();
             } else {
                 radio.checked = true;
                 radio.dispatchEvent(new Event('change', { bubbles: true }));
+                if (window.jQuery) {
+                    try { jQuery(radio).trigger('change'); } catch (ignore) {}
+                }
             }
             return 'CLICKED';
         })();
@@ -115,21 +269,76 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    fun selectPfOneMenuJs(widgetVar: String, selectInputId: String, value: String): String = """
+    fun checkElementVisibleJs(elementId: String): String = """
+        (function() {
+            var el = document.getElementById(${q(elementId)});
+            if (!el || el.disabled) return 'NO';
+            var st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return 'NO';
+            if (document.documentElement.clientWidth === 0) return 'YES';
+            var r = el.getBoundingClientRect();
+            return (r.width > 0 && r.height > 0) ? 'YES' : 'NO';
+        })();
+    """.trimIndent()
+
+    fun selectPfOneMenuJs(
+        widgetVar: String,
+        selectInputId: String,
+        value: String,
+        fallbackLabel: String = ""
+    ): String = """
         (function() {
             var sel = document.getElementById(${q(selectInputId)});
             if (!sel) return 'NO_SELECT';
+            var targetVal = ${q(value)};
+            var targetLbl = ${q(fallbackLabel.trim().lowercase())};
             var foundVal = null;
             for (var i = 0; i < sel.options.length; i++) {
-                if (sel.options[i].value === ${q(value)}) {
+                if (sel.options[i].value === targetVal) {
                     foundVal = sel.options[i].value;
                     break;
                 }
             }
+            if (foundVal === null && targetLbl) {
+                for (var j = 0; j < sel.options.length; j++) {
+                    var txt = (sel.options[j].text || '').trim().toLowerCase();
+                    if (txt === targetLbl || txt.indexOf(targetLbl) !== -1) {
+                        foundVal = sel.options[j].value;
+                        break;
+                    }
+                }
+            }
             if (foundVal === null) return 'OPTION_NOT_READY';
-            if (window.PF && PF(${q(widgetVar)})) {
-                PF(${q(widgetVar)}).selectValue(foundVal);
-                return 'OK';
+            if (sel.value === foundVal) return 'OK_ALREADY';
+
+            var w = null;
+            try {
+                if (window.PF && typeof window.PF === 'function') {
+                    w = PF(${q(widgetVar)});
+                }
+            } catch (ignore) {}
+            if (!w && window.PrimeFaces && PrimeFaces.widgets) {
+                var baseId = ${q(selectInputId)}.replace(/_input$/, '');
+                var keys = Object.keys(PrimeFaces.widgets);
+                for (var k = 0; k < keys.length; k++) {
+                    var cand = PrimeFaces.widgets[keys[k]];
+                    if (cand && (cand.id === baseId || (cand.input && cand.input[0] === sel))) {
+                        w = cand;
+                        break;
+                    }
+                }
+            }
+            if (w && typeof w.selectValue === 'function') {
+                try {
+                    w.selectValue(foundVal);
+                    if (sel.value === foundVal) return 'OK';
+                } catch (ignore) {}
+            }
+            if (window.jQuery) {
+                try {
+                    jQuery(sel).val(foundVal).trigger('change');
+                    return 'OK_FALLBACK';
+                } catch (ignore) {}
             }
             sel.value = foundVal;
             sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -137,30 +346,50 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    fun checkSelectHasOptionJs(selectInputId: String, value: String): String = """
+    fun checkSelectHasOptionJs(
+        selectInputId: String,
+        value: String,
+        fallbackLabel: String = ""
+    ): String = """
         (function() {
             var sel = document.getElementById(${q(selectInputId)});
             if (!sel) return 'NO_SELECT';
+            var targetVal = ${q(value)};
+            var targetLbl = ${q(fallbackLabel.trim().lowercase())};
             for (var i = 0; i < sel.options.length; i++) {
-                if (sel.options[i].value === ${q(value)}) return 'YES';
+                if (sel.options[i].value === targetVal) return 'YES';
+                if (targetLbl) {
+                    var txt = (sel.options[i].text || '').trim().toLowerCase();
+                    if (txt === targetLbl || txt.indexOf(targetLbl) !== -1) return 'YES';
+                }
             }
             return 'NO';
         })();
     """.trimIndent()
 
-    fun fillVltdSerialAndTriggerJs(serial: String): String = """
-        (function() {
-            var el = document.getElementById('txt_SrNo');
-            if (!el) return 'NO_INPUT';
-            el.scrollIntoView({ behavior: 'instant', block: 'center' });
-            el.focus();
-            el.value = ${q(serial.trim().uppercase())};
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            el.blur();
-            return 'TRIGGERED';
-        })();
-    """.trimIndent()
+    fun fillVltdSerialAndTriggerJs(serial: String): String {
+        val clean = serial.trim().uppercase().replace(Regex("\\s+"), "")
+        return """
+            (function() {
+                var el = document.getElementById('txt_SrNo');
+                if (!el) return 'NO_INPUT';
+                el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                el.focus();
+                el.value = ${q(clean)};
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                try {
+                    el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                } catch (e) {
+                    el.dispatchEvent(new Event('blur', { bubbles: false }));
+                    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                }
+                el.blur();
+                return 'TRIGGERED';
+            })();
+        """.trimIndent()
+    }
 
     fun readImeiIccidAndErrorsJs(): String = """
         (function() {
@@ -169,73 +398,198 @@ object AutomationScripts {
             var imei = imeiEl ? (imeiEl.value || '').trim() : '';
             var iccid = iccEl ? (iccEl.value || '').trim() : '';
             var errors = [];
-            document.querySelectorAll('#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, #msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-error li').forEach(function(n) {
-                var t = (n.innerText || n.textContent || '').trim();
-                if (t && errors.indexOf(t) === -1) errors.push(t);
+            var warnings = [];
+            function pushUnique(arr, text) {
+                var t = (text || '').replace(/\s+/g, ' ').trim();
+                if (t && arr.indexOf(t) === -1) arr.push(t);
+            }
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            document.querySelectorAll('#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, .ui-messages-error li, .ui-messages-fatal li').forEach(function(n) {
+                if (isVis(n)) pushUnique(errors, n.innerText || n.textContent);
+            });
+            document.querySelectorAll('#msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-warn li').forEach(function(n) {
+                if (isVis(n)) pushUnique(warnings, n.innerText || n.textContent);
             });
             var dlg = document.getElementById('primefacesmessagedlg');
-            if (dlg && window.getComputedStyle(dlg).display !== 'none') {
-                var t = (dlg.innerText || dlg.textContent || '').trim();
-                if (t) errors.push(t);
+            if (dlg && isVis(dlg)) {
+                var contentEl = dlg.querySelector('.ui-dialog-content') || dlg;
+                var t = (contentEl.innerText || contentEl.textContent || '').trim();
+                if (t) {
+                    var isInfo = !!dlg.querySelector('.ui-messages-info-icon, .ui-icon-info');
+                    var isWarn = !!dlg.querySelector('.ui-messages-warn-icon, .ui-icon-alert') &&
+                        !dlg.querySelector('.ui-messages-error-icon, .ui-messages-fatal-icon');
+                    if (!isInfo) {
+                        if (isWarn) pushUnique(warnings, t); else pushUnique(errors, t);
+                    }
+                }
             }
             return JSON.stringify({
                 imei: imei,
                 iccid: iccid,
-                errors: errors
+                errors: errors,
+                warnings: warnings
             });
         })();
     """.trimIndent()
 
+    /**
+     * Selects Growspace in PrimeFaces 7.0 SelectCheckboxMenu (#tf_serPro) without calling
+     * non-existent SelectOneMenu.selectValue() on SelectCheckboxMenu widgets.
+     */
     fun selectGrowspaceServiceProviderJs(providerCode: String): String = """
         (function() {
-            if (!document.getElementById('tf_serPro')) return 'NO_WIDGET';
+            var root = document.getElementById('tf_serPro');
+            if (!root) return 'NO_WIDGET';
+            var code = ${q(providerCode)};
+
+            var w = null;
             try {
-                if (window.PF && PF('widget_tf_serPro')) {
-                    var w = PF('widget_tf_serPro');
+                if (window.PF && typeof window.PF === 'function') w = PF('widget_tf_serPro');
+            } catch (ignore) {}
+            if (!w && window.PrimeFaces && PrimeFaces.widgets) {
+                var keys = Object.keys(PrimeFaces.widgets);
+                for (var k = 0; k < keys.length; k++) {
+                    var cand = PrimeFaces.widgets[keys[k]];
+                    if (cand && cand.id === 'tf_serPro') {
+                        w = cand;
+                        break;
+                    }
+                }
+            }
+
+            if (w) {
+                // Case 1: SelectOneMenu variant (actually defines selectValue)
+                if (typeof w.selectValue === 'function') {
+                    try {
+                        w.selectValue(code);
+                        if (typeof w.updateLabel === 'function') w.updateLabel();
+                        return 'OK';
+                    } catch (ignore) {}
+                }
+
+                // Case 2: PrimeFaces SelectCheckboxMenu (uses inputs + checkboxes + uncheckAll/check/updateLabel)
+                try {
                     if (typeof w.uncheckAll === 'function') {
                         try { w.uncheckAll(); } catch (ignore) {}
                     }
-                    w.selectValue(${q(providerCode)});
-                    if (typeof w.updateLabel === 'function') w.updateLabel();
-                    return 'OK';
-                }
-            } catch (e) {}
-            var inputs = document.querySelectorAll('input[name="tf_serPro"]');
-            for (var i = 0; i < inputs.length; i++) {
-                if (inputs[i].value === ${q(providerCode)}) {
-                    inputs[i].checked = true;
-                    inputs[i].dispatchEvent(new Event('change', { bubbles: true }));
-                    return 'OK_FALLBACK';
+                    var inputs = w.inputs;
+                    if (inputs && inputs.length) {
+                        var matchIdx = -1;
+                        for (var i = 0; i < inputs.length; i++) {
+                            if (String(inputs.eq(i).val()) === code) {
+                                matchIdx = i;
+                                break;
+                            }
+                        }
+                        if (matchIdx === -1) return 'OPTION_NOT_FOUND';
+
+                        var targetInput = inputs.eq(matchIdx);
+                        var box = (w.checkboxes && w.checkboxes.length > matchIdx)
+                            ? w.checkboxes.eq(matchIdx)
+                            : (w.panel ? w.panel.find('.ui-selectcheckboxmenu-item .ui-chkbox-box').eq(matchIdx) : null);
+
+                        if (!targetInput.prop('checked')) {
+                            if (box && box.length && box[0]) {
+                                box[0].click();
+                            }
+                            if (!targetInput.prop('checked') && typeof w.check === 'function' && box && box.length) {
+                                try { w.check(box, true); } catch (ignore) {}
+                            }
+                            if (!targetInput.prop('checked')) {
+                                targetInput.prop('checked', true).trigger('change');
+                                if (box && box.length) {
+                                    box.addClass('ui-state-active');
+                                    box.find('.ui-chkbox-icon').removeClass('ui-icon-blank').addClass('ui-icon-check');
+                                }
+                            }
+                        }
+                        if (typeof w.updateLabel === 'function') {
+                            try { w.updateLabel(); } catch (ignore) {}
+                        }
+                        if (targetInput.prop('checked')) {
+                            return 'OK';
+                        }
+                    }
+                } catch (ignore) {}
+            }
+
+            // DOM fallback
+            var domInputs = document.querySelectorAll('input[name="tf_serPro"]');
+            var matched = false;
+            for (var m = 0; m < domInputs.length; m++) {
+                var shouldCheck = domInputs[m].value === code;
+                if (shouldCheck) matched = true;
+                if (domInputs[m].checked !== shouldCheck) {
+                    domInputs[m].checked = shouldCheck;
+                    if (window.jQuery) {
+                        try { jQuery(domInputs[m]).trigger('change'); } catch (ignore) {}
+                    } else {
+                        domInputs[m].dispatchEvent(new Event('change', { bubbles: true }));
+                    }
                 }
             }
-            return 'OPTION_NOT_FOUND';
+            return matched ? 'OK_FALLBACK' : 'OPTION_NOT_FOUND';
         })();
     """.trimIndent()
 
-    fun fillTextInputJs(elementId: String, value: String, fireBlur: Boolean): String = """
-        (function() {
-            var el = document.getElementById(${q(elementId)});
-            if (!el) return 'NO_INPUT';
-            el.scrollIntoView({ behavior: 'instant', block: 'center' });
-            el.focus();
-            el.value = ${q(value.trim().uppercase())};
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            if (${if (fireBlur) "true" else "false"}) {
-                el.dispatchEvent(new Event('blur', { bubbles: true }));
-                el.blur();
-            }
-            return 'OK';
-        })();
-    """.trimIndent()
+    fun fillTextInputJs(
+        elementId: String,
+        value: String,
+        fireBlur: Boolean,
+        stripNonAlnum: Boolean = false
+    ): String {
+        val normalized = value.trim().uppercase().let {
+            if (stripNonAlnum) it.replace(Regex("[^A-Z0-9]"), "") else it
+        }
+        return """
+            (function() {
+                var el = document.getElementById(${q(elementId)});
+                if (!el) return 'NO_INPUT';
+                el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                el.focus();
+                el.value = ${q(normalized)};
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if (${if (fireBlur) "true" else "false"}) {
+                    try {
+                        el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                        el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                    } catch (e) {
+                        el.dispatchEvent(new Event('blur', { bubbles: false }));
+                        el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                    }
+                    el.blur();
+                }
+                return 'OK';
+            })();
+        """.trimIndent()
+    }
 
     fun clickGetDetailsButtonJs(): String = """
         (function() {
+            function isVisEnabled(el) {
+                if (!el || el.disabled) return false;
+                if ((el.className || '').indexOf('ui-state-disabled') !== -1) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
             var btn = document.getElementById('j_idt143');
-            if (!btn || (btn.innerText || '').toLowerCase().indexOf('get details') === -1) {
-                var candidates = document.querySelectorAll('#serch_pnl button, #select_pnl button, button.ui-button');
+            if (!isVisEnabled(btn) || ((btn.innerText || btn.textContent || '').trim().toLowerCase().indexOf('get details') === -1)) {
+                btn = null;
+                var candidates = document.querySelectorAll('#serch_pnl button, #select_pnl button, button.ui-button, input[type="submit"], input[type="button"]');
                 for (var i = 0; i < candidates.length; i++) {
-                    var txt = (candidates[i].innerText || candidates[i].textContent || '').trim().toLowerCase();
+                    if (!isVisEnabled(candidates[i])) continue;
+                    var txt = (candidates[i].innerText || candidates[i].textContent || candidates[i].value || '').trim().toLowerCase();
                     if (txt === 'get details') {
                         btn = candidates[i];
                         break;
@@ -251,30 +605,72 @@ object AutomationScripts {
 
     fun checkPostGetDetailsStateJs(): String = """
         (function() {
-            var saveDlgOpen = false;
-            var d = document.getElementById('j_idt208');
-            if (d && window.getComputedStyle(d).display !== 'none') saveDlgOpen = true;
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
 
             var otpDlgOpen = false;
             ['dialogOtpVerify', 'dialogOtpVerifyIccid'].forEach(function(id) {
-                var o = document.getElementById(id);
-                if (o && window.getComputedStyle(o).display !== 'none') otpDlgOpen = true;
+                if (isVis(document.getElementById(id))) otpDlgOpen = true;
             });
 
+            var saveDlgOpen = false;
+            try {
+                if (window.PF && PF('dtlsDlg') && typeof PF('dtlsDlg').isVisible === 'function' && PF('dtlsDlg').isVisible()) {
+                    saveDlgOpen = true;
+                }
+            } catch (ignore) {}
+            if (!saveDlgOpen && isVis(document.getElementById('j_idt208'))) {
+                saveDlgOpen = true;
+            }
+
+            var visibleDialogs = document.querySelectorAll('.ui-dialog');
+            for (var i = 0; i < visibleDialogs.length; i++) {
+                var d = visibleDialogs[i];
+                if (!isVis(d) || d.id === 'primefacesmessagedlg' || d.id === 'ajaxStatusPanel') continue;
+                var dText = (d.innerText || d.textContent || '').toLowerCase();
+                if (!otpDlgOpen && (d.querySelector('input[id*="otp" i], input[name*="otp" i]') || dText.indexOf('enter otp') !== -1 || dText.indexOf('verify otp') !== -1)) {
+                    otpDlgOpen = true;
+                } else if (!saveDlgOpen && (dText.indexOf('save') !== -1 || dText.indexOf('vehicle details') !== -1 || dText.indexOf('fitment') !== -1)) {
+                    saveDlgOpen = true;
+                }
+            }
+
             var errors = [];
-            document.querySelectorAll('#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, #msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-error li').forEach(function(n) {
-                var t = (n.innerText || n.textContent || '').trim();
-                if (t && errors.indexOf(t) === -1) errors.push(t);
+            var warnings = [];
+            function pushUnique(arr, text) {
+                var t = (text || '').replace(/\s+/g, ' ').trim();
+                if (t && arr.indexOf(t) === -1) arr.push(t);
+            }
+            document.querySelectorAll('#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, .ui-messages-error li, .ui-messages-fatal li').forEach(function(n) {
+                if (isVis(n)) pushUnique(errors, n.innerText || n.textContent);
+            });
+            document.querySelectorAll('#msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-warn li').forEach(function(n) {
+                if (isVis(n)) pushUnique(warnings, n.innerText || n.textContent);
             });
             var md = document.getElementById('primefacesmessagedlg');
-            if (md && window.getComputedStyle(md).display !== 'none') {
-                var t = (md.innerText || md.textContent || '').trim();
-                if (t) errors.push(t);
+            if (md && isVis(md)) {
+                var contentEl = md.querySelector('.ui-dialog-content') || md;
+                var t = (contentEl.innerText || contentEl.textContent || '').trim();
+                if (t) {
+                    var isInfo = !!md.querySelector('.ui-messages-info-icon, .ui-icon-info');
+                    var isWarn = !!md.querySelector('.ui-messages-warn-icon, .ui-icon-alert') &&
+                        !md.querySelector('.ui-messages-error-icon, .ui-messages-fatal-icon');
+                    if (!isInfo) {
+                        if (isWarn) pushUnique(warnings, t); else pushUnique(errors, t);
+                    }
+                }
             }
             return JSON.stringify({
                 saveDlgOpen: saveDlgOpen,
                 otpDlgOpen: otpDlgOpen,
-                errors: errors
+                errors: errors,
+                warnings: warnings
             });
         })();
     """.trimIndent()
@@ -282,7 +678,7 @@ object AutomationScripts {
     fun scrollToErrorBannerJs(): String = """
         (function() {
             var el = document.getElementById('primefacesmessagedlg');
-            if (el && window.getComputedStyle(el).display !== 'none') {
+            if (el && window.getComputedStyle(el).display !== 'none' && window.getComputedStyle(el).visibility !== 'hidden') {
                 el.scrollIntoView({ behavior: 'instant', block: 'center' });
                 return;
             }
@@ -293,17 +689,27 @@ object AutomationScripts {
 
     // ==================== WORKFLOW 2: VLTD ACTIVATION (vltdactivation.xhtml) ====================
 
-    fun selectPendingStatusAndCheckReg1Js(): String = """
+    fun selectPendingStatusAndCheckReg1Js(forceReload: Boolean = false): String = """
         (function() {
             var reg = document.getElementById('reg_input');
             if (!reg) return 'NO_REG';
-            if (reg.value === 'P') {
+            if (!${if (forceReload) "true" else "false"} && reg.value === 'P') {
                 var reg1 = document.getElementById('reg1_input');
                 if (reg1 && reg1.options.length > 1) return 'ALREADY_LOADED';
             }
-            if (window.PF && PF('widget_reg')) {
-                PF('widget_reg').selectValue('P');
-                return 'TRIGGERED';
+            var w = null;
+            try {
+                if (window.PF && typeof window.PF === 'function') w = PF('widget_reg');
+            } catch (ignore) {}
+            if (w && typeof w.selectValue === 'function') {
+                w.selectValue('P');
+                if (reg.value === 'P') return 'TRIGGERED';
+            }
+            if (window.jQuery) {
+                try {
+                    jQuery(reg).val('P').trigger('change');
+                    return 'TRIGGERED';
+                } catch (ignore) {}
             }
             reg.value = 'P';
             reg.dispatchEvent(new Event('change', { bubbles: true }));
@@ -315,63 +721,160 @@ object AutomationScripts {
         widgetVar: String,
         selectInputId: String,
         vehicleNo: String
-    ): String = """
-        (function() {
-            var sel = document.getElementById(${q(selectInputId)});
-            if (!sel) return JSON.stringify({ status: 'NO_SELECT' });
-            if (sel.options.length <= 1) return JSON.stringify({ status: 'EMPTY_LIST', count: sel.options.length });
+    ): String {
+        val targetClean = vehicleNo.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return """
+            (function() {
+                var sel = document.getElementById(${q(selectInputId)});
+                if (!sel) return JSON.stringify({ status: 'NO_SELECT' });
+                if (sel.options.length <= 1) return JSON.stringify({ status: 'EMPTY_LIST', count: sel.options.length });
 
-            var target = ${q(vehicleNo.trim().uppercase())};
-            var matchedVal = null;
-            var matchedText = null;
-            for (var i = 0; i < sel.options.length; i++) {
-                var opt = sel.options[i];
-                var v = (opt.value || '').trim().toUpperCase();
-                var t = (opt.text || '').trim().toUpperCase();
-                var prefix = v.split('|')[0];
-                if (v === target || t === target || prefix === target) {
-                    matchedVal = opt.value;
-                    matchedText = opt.text;
-                    break;
-                }
-            }
-            if (!matchedVal) {
-                return JSON.stringify({ status: 'VEHICLE_NOT_FOUND', count: sel.options.length - 1 });
-            }
-            if (sel.value === matchedVal) {
-                return JSON.stringify({ status: 'ALREADY_SELECTED', value: matchedVal, text: matchedText });
-            }
-            if (window.PF && PF(${q(widgetVar)})) {
-                PF(${q(widgetVar)}).selectValue(matchedVal);
-                return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
-            }
-            sel.value = matchedVal;
-            sel.dispatchEvent(new Event('change', { bubbles: true }));
-            return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
-        })();
-    """.trimIndent()
-
-    fun clickViewActivationStatusJs(): String = """
-        (function() {
-            // If confirmDlg Refresh Status is visibly open, click Refresh Status first
-            var dlg = document.getElementById('dialog');
-            if (dlg && window.getComputedStyle(dlg).display !== 'none') {
-                var refreshBtn = document.getElementById('j_idt159') || dlg.querySelector('button');
-                if (refreshBtn) {
-                    refreshBtn.click();
-                    return 'CLICKED_DIALOG_REFRESH';
-                }
-            }
-            var btn = document.getElementById('datatable_model_table:0:j_idt108');
-            if (!btn) {
-                var buttons = document.querySelectorAll('#datatable_model_table button, button.ui-button');
-                for (var i = 0; i < buttons.length; i++) {
-                    var txt = (buttons[i].innerText || buttons[i].textContent || '').trim().toLowerCase();
-                    if (txt.indexOf('view activation status') !== -1) {
-                        btn = buttons[i];
+                var target = ${q(vehicleNo.trim().uppercase())};
+                var targetClean = ${q(targetClean)};
+                var matchedVal = null;
+                var matchedText = null;
+                for (var i = 0; i < sel.options.length; i++) {
+                    var opt = sel.options[i];
+                    var v = (opt.value || '').trim().toUpperCase();
+                    var t = (opt.text || '').trim().toUpperCase();
+                    var prefix = v.split('|')[0];
+                    var tClean = t.replace(/[^A-Z0-9]/g, '');
+                    var pClean = prefix.replace(/[^A-Z0-9]/g, '');
+                    if (v === target || t === target || prefix === target ||
+                        (targetClean && (tClean === targetClean || pClean === targetClean))) {
+                        matchedVal = opt.value;
+                        matchedText = opt.text;
                         break;
                     }
                 }
+                if (!matchedVal) {
+                    return JSON.stringify({ status: 'VEHICLE_NOT_FOUND', count: sel.options.length - 1 });
+                }
+                if (sel.value === matchedVal) {
+                    return JSON.stringify({ status: 'ALREADY_SELECTED', value: matchedVal, text: matchedText });
+                }
+                var w = null;
+                try {
+                    if (window.PF && typeof window.PF === 'function') w = PF(${q(widgetVar)});
+                } catch (ignore) {}
+                if (w && typeof w.selectValue === 'function') {
+                    try {
+                        w.selectValue(matchedVal);
+                        if (sel.value === matchedVal) {
+                            return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
+                        }
+                    } catch (ignore) {}
+                }
+                if (window.jQuery) {
+                    try {
+                        jQuery(sel).val(matchedVal).trigger('change');
+                        return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
+                    } catch (ignore) {}
+                }
+                sel.value = matchedVal;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Closes the activation modal dialog (#dialog) cleanly when switching to a different vehicle.
+     */
+    fun closeActivationDialogJs(): String = """
+        (function() {
+            var dlg = document.getElementById('dialog');
+            if (!dlg) return 'NOT_OPEN';
+            var st = window.getComputedStyle(dlg);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return 'NOT_OPEN';
+            try {
+                if (window.PF) {
+                    if (PF('confirmDlg') && typeof PF('confirmDlg').hide === 'function') {
+                        PF('confirmDlg').hide();
+                        return 'CLOSED';
+                    }
+                    if (PF('dialog') && typeof PF('dialog').hide === 'function') {
+                        PF('dialog').hide();
+                        return 'CLOSED';
+                    }
+                }
+            } catch (ignore) {}
+            var closeIcon = dlg.querySelector('.ui-dialog-titlebar-close');
+            if (closeIcon) {
+                closeIcon.click();
+                return 'CLOSED';
+            }
+            var btns = dlg.querySelectorAll('button');
+            for (var i = 0; i < btns.length; i++) {
+                var txt = (btns[i].innerText || btns[i].textContent || '').trim().toLowerCase();
+                if (txt === 'close' || txt === 'cancel') {
+                    btns[i].click();
+                    return 'CLOSED';
+                }
+            }
+            return 'NOT_CLOSED';
+        })();
+    """.trimIndent()
+
+    fun clickViewActivationStatusJs(allowDialogRefresh: Boolean = true): String = """
+        (function() {
+            function isVisEnabled(el) {
+                if (!el || el.disabled) return false;
+                if ((el.className || '').indexOf('ui-state-disabled') !== -1) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+
+            if (${if (allowDialogRefresh) "true" else "false"}) {
+                var dlg = document.getElementById('dialog');
+                if (dlg) {
+                    var dst = window.getComputedStyle(dlg);
+                    var dlgVis = dst && dst.display !== 'none' && dst.visibility !== 'hidden' &&
+                        (document.documentElement.clientWidth === 0 || dlg.getBoundingClientRect().width > 0);
+                    if (dlgVis) {
+                        var refreshBtn = null;
+                        var dlgBtns = dlg.querySelectorAll('button, input[type="submit"], input[type="button"]');
+                        for (var r = 0; r < dlgBtns.length; r++) {
+                            if (!isVisEnabled(dlgBtns[r])) continue;
+                            var rtxt = (dlgBtns[r].innerText || dlgBtns[r].textContent || dlgBtns[r].value || '').trim().toLowerCase();
+                            if (rtxt.indexOf('refresh') !== -1) {
+                                refreshBtn = dlgBtns[r];
+                                break;
+                            }
+                        }
+                        if (!refreshBtn) {
+                            var byId = document.getElementById('j_idt159');
+                            if (isVisEnabled(byId)) {
+                                var btxt = (byId.innerText || byId.textContent || '').trim().toLowerCase();
+                                if (btxt.indexOf('close') === -1 && btxt.indexOf('cancel') === -1) {
+                                    refreshBtn = byId;
+                                }
+                            }
+                        }
+                        if (refreshBtn) {
+                            refreshBtn.click();
+                            return 'CLICKED_DIALOG_REFRESH';
+                        }
+                    }
+                }
+            }
+
+            var btn = null;
+            var buttons = document.querySelectorAll('#datatable_model_table button, button.ui-button');
+            for (var i = 0; i < buttons.length; i++) {
+                if (!isVisEnabled(buttons[i])) continue;
+                var txt = (buttons[i].innerText || buttons[i].textContent || '').trim().toLowerCase();
+                if (txt.indexOf('view activation status') !== -1) {
+                    btn = buttons[i];
+                    break;
+                }
+            }
+            if (!btn) {
+                var idBtn = document.getElementById('datatable_model_table:0:j_idt108');
+                if (isVisEnabled(idBtn)) btn = idBtn;
             }
             if (!btn) return 'NO_BUTTON';
             btn.click();
@@ -393,7 +896,9 @@ object AutomationScripts {
                 rows.forEach(function(row) {
                     var box = row.querySelector('.status-box');
                     var name = box ? (box.innerText || box.textContent || '').trim() : '';
-                    var passed = !!row.querySelector('i.fa-check-circle');
+                    var hasCheck = !!row.querySelector('i.fa-check-circle, i.fa-check, .pi-check-circle');
+                    var hasFail = !!row.querySelector('i.fa-times-circle, i.fa-close');
+                    var passed = hasCheck && !hasFail;
                     var rawEl = row.querySelector('.raw-text');
                     var msgEl = row.querySelector('.ui-grid-col-4.time-text');
                     var timeEl = row.querySelector('.ui-grid-col-1.time-text');
@@ -402,26 +907,31 @@ object AutomationScripts {
                         passed: passed,
                         rawPacket: rawEl ? (rawEl.innerText || rawEl.textContent || '').trim() : '',
                         message: msgEl ? (msgEl.innerText || msgEl.textContent || '').trim() : '',
-                        timeOrValidity: timeEl ? (timeEl.innerText || timeEl.textContent || '').trim() : ''
+                        timeOrValidity: timeEl ? (timeEl.innerText || timeEl.textContent || '').trim() : '',
+                        fullRowText: (row.innerText || row.textContent || '').replace(/\s+/g, ' ').trim()
                     });
                 });
             }
 
-            // Detect post-7/7-green checkboxes & text inputs (customer name/mobile) if rendered
-            var finalCheckboxes = document.querySelectorAll('#activationPanel input[type="checkbox"], #mainPnl .ui-chkbox input[type="checkbox"]');
-            var finalInputs = document.querySelectorAll('#activationPanel input[type="text"], #activationPanel input[type="tel"], #activationPanel input[type="number"]');
+            var finalCheckboxes = document.querySelectorAll('#activationPanel input[type="checkbox"], #mainPnl .ui-chkbox input[type="checkbox"], #dialog input[type="checkbox"]');
+            var finalInputs = document.querySelectorAll('#activationPanel input[type="text"], #activationPanel input[type="tel"], #mainPnl input[type="text"], #mainPnl input[type="tel"], #dialog input[type="text"], #dialog input[type="tel"]');
             var hasFinalForm = finalCheckboxes.length >= 2 || finalInputs.length >= 2;
 
             var selVeh = document.getElementById('reg1_input');
             var vehicleKey = selVeh ? (selVeh.value || '').split('|')[0] : '';
+            var vehicleLabel = '';
+            if (selVeh && selVeh.selectedIndex >= 0 && selVeh.options[selVeh.selectedIndex]) {
+                vehicleLabel = (selVeh.options[selVeh.selectedIndex].text || '').trim();
+            }
 
             return JSON.stringify({
                 hasPanel: !!panel && checks.length > 0,
                 vehicleKey: vehicleKey,
-                deviceSrNo: cells[1] || '',
-                imei: cells[3] || '',
-                iccid: cells[4] || '',
-                serviceProvider: cells[5] || '',
+                vehicleLabel: vehicleLabel,
+                deviceSrNo: cells.length > 5 ? (cells[1] || '') : '',
+                imei: cells.length > 5 ? (cells[3] || '') : '',
+                iccid: cells.length > 5 ? (cells[4] || '') : '',
+                serviceProvider: cells.length > 5 ? (cells[5] || '') : '',
                 checks: checks,
                 hasFinalForm: hasFinalForm
             });
@@ -429,89 +939,238 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * When all 7 activation checks turn green, Vahan shows 2 consent checkboxes + Customer Name & Mobile
-     * before requesting OTP. This ticks the checkboxes and pre-fills Name & Mobile, then scrolls to OTP.
+     * Step 1 of 7/7 final form: ticks visible, enabled consent checkboxes across #dialog / #activationPanel / #mainPnl
+     * (excluding #datatable_model_table) so Kotlin can await any PrimeFaces AJAX before filling inputs.
      */
-    fun fillPostSevenGreenFinalFormJs(customerName: String, customerMobile: String): String = """
+    fun tickFinalActivationCheckboxesJs(): String = """
         (function() {
-            var root = document.getElementById('activationPanel') || document.getElementById('mainPnl') || document;
-            var ticked = 0;
-
-            // Tick PrimeFaces checkboxes or native checkboxes
-            var pfBoxes = root.querySelectorAll('.ui-chkbox');
-            pfBoxes.forEach(function(wrap) {
-                var cb = wrap.querySelector('input[type="checkbox"]');
-                var box = wrap.querySelector('.ui-chkbox-box');
-                if (cb && !cb.checked) {
-                    if (box) {
-                        box.click();
-                    } else {
-                        cb.checked = true;
-                        cb.dispatchEvent(new Event('change', { bubbles: true }));
-                    }
-                    ticked++;
-                } else if (cb && cb.checked) {
-                    ticked++;
-                }
-            });
-            if (pfBoxes.length === 0) {
-                root.querySelectorAll('input[type="checkbox"]').forEach(function(cb) {
-                    if (!cb.checked) {
-                        cb.click();
-                    }
-                    ticked++;
-                });
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            function inExcludedTable(el) {
+                return !!(el && el.closest && el.closest('#datatable_model_table'));
             }
 
-            var nameFilled = false;
-            var mobileFilled = false;
-            var textInputs = Array.from(root.querySelectorAll('input[type="text"], input[type="tel"], input[type="number"]'))
-                .filter(function(el) {
-                    return !el.disabled && !el.readOnly && el.offsetParent !== null && el.id !== 'reg_filter' && el.id !== 'reg1_filter';
+            var roots = [];
+            var dlg = document.getElementById('dialog');
+            if (dlg && isVis(dlg) && dlg.querySelector('input[type="checkbox"]')) {
+                roots.push(dlg);
+            } else {
+                var act = document.getElementById('activationPanel');
+                var main = document.getElementById('mainPnl');
+                if (act) roots.push(act);
+                if (main && main !== act) roots.push(main);
+                if (roots.length === 0) roots.push(document);
+            }
+
+            var seen = [];
+            var totalFound = 0;
+            var tickedNow = 0;
+            var totalChecked = 0;
+
+            roots.forEach(function(root) {
+                var pfBoxes = root.querySelectorAll('.ui-chkbox');
+                pfBoxes.forEach(function(wrap) {
+                    if (inExcludedTable(wrap)) return;
+                    var cb = wrap.querySelector('input[type="checkbox"]');
+                    var box = wrap.querySelector('.ui-chkbox-box');
+                    if (!cb || seen.indexOf(cb) !== -1) return;
+                    seen.push(cb);
+                    if (cb.disabled || (box && (box.className || '').indexOf('ui-state-disabled') !== -1)) return;
+                    if (!isVis(box || wrap)) return;
+
+                    totalFound++;
+                    if (!cb.checked) {
+                        if (box) {
+                            box.click();
+                        } else {
+                            cb.checked = true;
+                            cb.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                        tickedNow++;
+                    }
+                    if (cb.checked || (box && box.classList.contains('ui-state-active'))) {
+                        totalChecked++;
+                    }
                 });
 
-            function getContextText(el) {
-                var parts = [el.id || '', el.name || '', el.placeholder || '', el.getAttribute('aria-label') || ''];
-                if (el.id) {
-                    var lbl = document.querySelector('label[for="' + el.id + '"]');
-                    if (lbl) parts.push(lbl.innerText || lbl.textContent || '');
+                root.querySelectorAll('input[type="checkbox"]').forEach(function(cb) {
+                    if (inExcludedTable(cb) || seen.indexOf(cb) !== -1) return;
+                    seen.push(cb);
+                    if (cb.disabled || !isVis(cb)) return;
+                    totalFound++;
+                    if (!cb.checked) {
+                        cb.click();
+                        tickedNow++;
+                    }
+                    if (cb.checked) totalChecked++;
+                });
+            });
+
+            return JSON.stringify({
+                totalFound: totalFound,
+                tickedNow: tickedNow,
+                totalChecked: totalChecked
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Step 2 of 7/7 final form: fills Customer Name & Mobile without container-text cross-contamination.
+     * Matches own attributes + safe label[for] map + type/maxlength BEFORE immediate single-input sibling.
+     */
+    fun fillFinalActivationInputsJs(customerName: String, customerMobile: String): String = """
+        (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            function inExcludedTable(el) {
+                return !!(el && el.closest && el.closest('#datatable_model_table'));
+            }
+
+            var labelMap = {};
+            var allLabels = document.getElementsByTagName('label');
+            for (var li = 0; li < allLabels.length; li++) {
+                var lf = allLabels[li].htmlFor || allLabels[li].getAttribute('for') || '';
+                if (lf) {
+                    labelMap[lf] = (labelMap[lf] ? labelMap[lf] + ' ' : '') + (allLabels[li].innerText || allLabels[li].textContent || '');
                 }
-                if (el.parentElement) parts.push(el.parentElement.innerText || '');
-                if (el.parentElement && el.parentElement.previousElementSibling) {
-                    parts.push(el.parentElement.previousElementSibling.innerText || '');
+            }
+
+            var roots = [];
+            var dlg = document.getElementById('dialog');
+            if (dlg && isVis(dlg) && dlg.querySelector('input[type="text"], input[type="tel"], input[type="number"]')) {
+                roots.push(dlg);
+            } else {
+                var act = document.getElementById('activationPanel');
+                var main = document.getElementById('mainPnl');
+                if (act) roots.push(act);
+                if (main && main !== act) roots.push(main);
+                if (roots.length === 0) roots.push(document);
+            }
+
+            var textInputs = [];
+            roots.forEach(function(root) {
+                root.querySelectorAll('input[type="text"], input[type="tel"], input[type="number"], input:not([type])').forEach(function(el) {
+                    if (textInputs.indexOf(el) !== -1) return;
+                    if (inExcludedTable(el)) return;
+                    if (el.disabled || el.readOnly || !isVis(el)) return;
+                    if (el.id === 'reg_filter' || el.id === 'reg1_filter') return;
+                    textInputs.push(el);
+                });
+            });
+
+            function ownContext(el) {
+                var parts = [
+                    el.id || '',
+                    el.name || '',
+                    el.placeholder || '',
+                    el.getAttribute('aria-label') || '',
+                    (el.id && labelMap[el.id]) ? labelMap[el.id] : ''
+                ];
+                return parts.join(' ').toLowerCase();
+            }
+
+            function safeSiblingText(node) {
+                if (!node) return '';
+                if (node.querySelector && node.querySelector('input, select, textarea')) return '';
+                return (node.innerText || node.textContent || '').trim();
+            }
+
+            function nearContext(el) {
+                var parts = [];
+                parts.push(safeSiblingText(el.previousElementSibling));
+                var td = el.closest ? el.closest('td, .ui-grid-col-6, .ui-grid-col-4, .ui-grid-col-3, .ui-grid-col-2') : null;
+                if (td) {
+                    parts.push(safeSiblingText(td.previousElementSibling));
+                } else if (el.parentElement) {
+                    var parentInputs = el.parentElement.querySelectorAll('input[type="text"], input[type="tel"], input[type="number"], input:not([type])');
+                    if (parentInputs.length === 1) {
+                        parts.push(el.parentElement.innerText || '');
+                    }
+                    parts.push(safeSiblingText(el.parentElement.previousElementSibling));
                 }
                 return parts.join(' ').toLowerCase();
             }
 
-            textInputs.forEach(function(el) {
-                var ctx = getContextText(el);
-                if (!mobileFilled && (ctx.indexOf('mobile') !== -1 || ctx.indexOf('phone') !== -1 || ctx.indexOf('contact') !== -1) && ctx.indexOf('otp') === -1) {
-                    if (${q(customerMobile)}.length > 0) {
-                        el.focus();
-                        el.value = ${q(customerMobile)};
-                        el.dispatchEvent(new Event('input', { bubbles: true }));
-                        el.dispatchEvent(new Event('change', { bubbles: true }));
-                        el.blur();
-                        mobileFilled = true;
-                    }
-                } else if (!nameFilled && (ctx.indexOf('name') !== -1 || ctx.indexOf('owner') !== -1 || ctx.indexOf('customer') !== -1) && ctx.indexOf('otp') === -1) {
-                    if (${q(customerName)}.length > 0) {
-                        el.focus();
-                        el.value = ${q(customerName)};
-                        el.dispatchEvent(new Event('input', { bubbles: true }));
-                        el.dispatchEvent(new Event('change', { bubbles: true }));
-                        el.blur();
-                        nameFilled = true;
-                    }
+            var skipRe = /\b(otp|captcha|imei|iccid|serial|srno|chassis|reg\s*no|filter|search)\b|otp|captcha/i;
+            var mobileRe = /mobile|phone|contact|\bmob\b/i;
+            var nameRe = /name|owner|customer|person|holder/i;
+
+            function setVal(el, val) {
+                el.focus();
+                el.value = val;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                try {
+                    el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                } catch (e) {
+                    el.dispatchEvent(new Event('blur', { bubbles: false }));
+                    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                }
+                el.blur();
+            }
+
+            var cleanName = ${q(customerName.trim())};
+            var cleanMobile = ${q(customerMobile.trim().replace(Regex("[^0-9+]"), ""))};
+            var nameFilled = false;
+            var mobileFilled = false;
+            var used = [];
+
+            var meta = textInputs.map(function(el) {
+                var own = ownContext(el);
+                var near = nearContext(el);
+                var isNumericType = el.type === 'tel' || el.type === 'number' || el.maxLength === 10;
+                var excluded = skipRe.test(own) || skipRe.test(near);
+                return { el: el, own: own, near: near, isNumericType: isNumericType, excluded: excluded };
+            });
+
+            // Pass 1: high-confidence own attributes / label[for] / tel-maxLength10
+            meta.forEach(function(m) {
+                if (m.excluded || used.indexOf(m.el) !== -1) return;
+                if (!mobileFilled && cleanMobile.length > 0 && (mobileRe.test(m.own) || (m.isNumericType && !nameRe.test(m.own)))) {
+                    setVal(m.el, cleanMobile);
+                    mobileFilled = true;
+                    used.push(m.el);
+                } else if (!nameFilled && cleanName.length > 0 && nameRe.test(m.own) && !m.isNumericType) {
+                    setVal(m.el, cleanName);
+                    nameFilled = true;
+                    used.push(m.el);
                 }
             });
 
-            if (textInputs.length > 0) {
+            // Pass 2: single-input sibling label fallback for any remaining field
+            meta.forEach(function(m) {
+                if (m.excluded || used.indexOf(m.el) !== -1) return;
+                if (!mobileFilled && cleanMobile.length > 0 && mobileRe.test(m.near)) {
+                    setVal(m.el, cleanMobile);
+                    mobileFilled = true;
+                    used.push(m.el);
+                } else if (!nameFilled && cleanName.length > 0 && nameRe.test(m.near) && !m.isNumericType) {
+                    setVal(m.el, cleanName);
+                    nameFilled = true;
+                    used.push(m.el);
+                }
+            });
+
+            if (used.length > 0) {
+                used[used.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } else if (textInputs.length > 0) {
                 textInputs[textInputs.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
 
             return JSON.stringify({
-                checkboxesTicked: ticked,
                 nameFilled: nameFilled,
                 mobileFilled: mobileFilled,
                 visibleInputCount: textInputs.length
@@ -523,27 +1182,93 @@ object AutomationScripts {
 
     fun checkGpsBullStateJs(): String = """
         (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
             var hasJwt = false;
-            try { hasJwt = !!localStorage.getItem('gpsbull_jwt'); } catch (e) {}
+            var jwtExpired = false;
+            try {
+                var rawJwt = localStorage.getItem('gpsbull_jwt');
+                hasJwt = !!rawJwt;
+                if (rawJwt && rawJwt.split('.').length >= 2) {
+                    var payloadB64 = rawJwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                    while (payloadB64.length % 4 !== 0) payloadB64 += '=';
+                    var payload = JSON.parse(atob(payloadB64));
+                    if (payload && typeof payload.exp === 'number') {
+                        jwtExpired = (payload.exp * 1000) <= (Date.now() + 30000);
+                    }
+                }
+            } catch (e) {}
+
             var imeiTa = document.querySelector('textarea[placeholder*="Paste IMEIs" i], textarea[placeholder*="IMEI" i]');
             var passInput = document.querySelector('input[type="password"]');
+            var errorAlert = '';
+            var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
+            for (var i = 0; i < alerts.length; i++) {
+                if (!isVis(alerts[i])) continue;
+                var txt = (alerts[i].innerText || alerts[i].textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt && /unauthori|expired|invalid|failed|error|denied|forbidden/i.test(txt)) {
+                    errorAlert = txt;
+                    break;
+                }
+            }
+
             return JSON.stringify({
                 hasJwt: hasJwt,
-                hasSendPanel: !!imeiTa,
-                hasLoginForm: !!passInput,
+                jwtExpired: jwtExpired,
+                hasSendPanel: isVis(imeiTa),
+                hasLoginForm: isVis(passInput),
+                errorAlert: errorAlert,
+                origin: window.location.origin || '',
                 url: window.location.href
             });
         })();
     """.trimIndent()
 
     /**
+     * Clears an expired gpsbull_jwt from localStorage so reloading /ota/send cleanly triggers login.
+     */
+    fun gpsBullClearExpiredJwtJs(): String = """
+        (function() {
+            try { localStorage.removeItem('gpsbull_jwt'); } catch (e) {}
+            return 'CLEARED';
+        })();
+    """.trimIndent()
+
+    /**
      * Generic React/Mantine login helper using user's encrypted Settings credentials (never hardcoded).
+     * Strictly asserts exact GPSBull origin before touching any input.
      */
     fun gpsBullAutoLoginJs(username: String, password: String): String = """
         (function() {
+            if (window.location.origin !== ${q(VahanConstants.GPSBULL_ORIGIN)}) {
+                return 'WRONG_ORIGIN';
+            }
+            function isVis(el) {
+                if (!el || el.disabled) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+
             var passInput = document.querySelector('input[type="password"]');
-            if (!passInput) return 'NO_LOGIN_FORM';
-            var userInput = document.querySelector('input[name*="user" i], input[name*="email" i], input[placeholder*="user" i], input[placeholder*="id" i], input[type="text"], input[type="email"]');
+            if (!isVis(passInput)) return 'NO_LOGIN_FORM';
+
+            var userCandidates = document.querySelectorAll('input[name*="user" i], input[name*="email" i], input[placeholder*="user" i], input[placeholder*="id" i], input[type="email"], input[type="text"]');
+            var userInput = null;
+            for (var i = 0; i < userCandidates.length; i++) {
+                if (isVis(userCandidates[i])) {
+                    userInput = userCandidates[i];
+                    break;
+                }
+            }
             if (!userInput) return 'NO_USER_INPUT';
 
             var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -555,11 +1280,14 @@ object AutomationScripts {
             passInput.dispatchEvent(new Event('input', { bubbles: true }));
             passInput.dispatchEvent(new Event('change', { bubbles: true }));
 
-            var submitBtn = document.querySelector('button[type="submit"]') ||
-                Array.from(document.querySelectorAll('button')).find(function(b) {
+            var submitBtn = document.querySelector('button[type="submit"]');
+            if (!isVis(submitBtn)) {
+                submitBtn = Array.from(document.querySelectorAll('button')).find(function(b) {
+                    if (!isVis(b)) return false;
                     var t = (b.innerText || '').trim().toLowerCase();
                     return t.indexOf('login') !== -1 || t.indexOf('sign in') !== -1;
                 });
+            }
             if (!submitBtn) return 'NO_SUBMIT_BTN';
             submitBtn.click();
             return 'SUBMITTED';
@@ -577,7 +1305,8 @@ object AutomationScripts {
 
             var cmdInput = document.querySelector('input[placeholder*="Pick a saved set" i]');
             if (!cmdInput) return 'NO_CMD_SET';
-            if ((cmdInput.value || '').trim().toLowerCase() === 'vltd activation') {
+            var norm = (cmdInput.value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            if (norm === 'vltd activation') {
                 return 'ALREADY_VLTD_ACTIVATION';
             }
             cmdInput.click();
@@ -585,26 +1314,69 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    fun gpsBullClickListboxOptionJs(optionValue: String, optionText: String): String = """
+    /**
+     * Clicks an option inside a VISIBLE Mantine [role="listbox"] portal only, guarding against
+     * Mantine's default allowDeselect=true when an option is already selected.
+     */
+    fun gpsBullClickListboxOptionJs(
+        optionValue: String,
+        optionText: String,
+        altText: String = ""
+    ): String = """
         (function() {
-            var opts = document.querySelectorAll('[role="listbox"] [role="option"]');
-            for (var i = 0; i < opts.length; i++) {
-                var val = (opts[i].getAttribute('value') || '').trim();
-                var txt = (opts[i].innerText || opts[i].textContent || '').trim();
-                if (val === ${q(optionValue)} || txt.toLowerCase() === ${q(optionText.lowercase())}) {
-                    opts[i].click();
-                    return 'SELECTED';
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (parseFloat(st.opacity || '1') <= 0.01) return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var targetVal = ${q(optionValue.trim())};
+            var targetTxt = ${q(optionText.trim().lowercase())};
+            var altTxt = ${q(altText.trim().lowercase())};
+
+            var listboxes = document.querySelectorAll('[role="listbox"]');
+            var visibleCount = 0;
+            for (var lbIdx = 0; lbIdx < listboxes.length; lbIdx++) {
+                var lb = listboxes[lbIdx];
+                if (!isVis(lb)) continue;
+                visibleCount++;
+                var opts = lb.querySelectorAll('[role="option"]');
+                for (var i = 0; i < opts.length; i++) {
+                    var opt = opts[i];
+                    if (!isVis(opt)) continue;
+                    var val = (opt.getAttribute('value') || opt.getAttribute('data-value') || '').trim();
+                    var txt = (opt.innerText || opt.textContent || '').trim().replace(/\s+/g, ' ');
+                    var txtLower = txt.toLowerCase();
+                    if ((targetVal && val === targetVal) ||
+                        (targetTxt && txtLower === targetTxt) ||
+                        (altTxt && txtLower === altTxt)) {
+                        if (opt.getAttribute('aria-selected') === 'true' || opt.hasAttribute('data-combobox-selected')) {
+                            try {
+                                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                            } catch (ignore) {}
+                            return 'ALREADY_SELECTED';
+                        }
+                        opt.click();
+                        return 'SELECTED';
+                    }
                 }
             }
-            return 'OPTION_NOT_FOUND';
+            return visibleCount === 0 ? 'NO_VISIBLE_LISTBOX' : 'OPTION_NOT_FOUND';
         })();
     """.trimIndent()
 
-    fun gpsBullOpenStateSelectJs(targetState: String): String = """
+    fun gpsBullOpenStateSelectJs(targetState: String, altState: String = ""): String = """
         (function() {
             var stateInput = document.querySelector('input[placeholder*="Select state" i]');
             if (!stateInput) return 'NO_STATE_INPUT';
-            if ((stateInput.value || '').trim().toLowerCase() === ${q(targetState.lowercase())}) {
+            var cur = (stateInput.value || '').trim().toLowerCase();
+            var t1 = ${q(targetState.trim().lowercase())};
+            var t2 = ${q(altState.trim().lowercase())};
+            if (cur === t1 || (t2 && cur === t2)) {
                 return 'ALREADY_SELECTED';
             }
             stateInput.click();
@@ -612,24 +1384,44 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    fun gpsBullFillUniqueCodeAndVerifyJs(code6: String): String = """
+    fun gpsBullFillUniqueCodeJs(code6: String): String = """
         (function() {
             var codeInput = document.querySelector('input[placeholder*="6-digit" i], input[maxlength="6"]');
-            if (!codeInput) return JSON.stringify({ status: 'NO_CODE_INPUT' });
+            if (!codeInput) return 'NO_CODE_INPUT';
             var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
             nativeSetter.call(codeInput, ${q(code6.trim())});
             codeInput.dispatchEvent(new Event('input', { bubbles: true }));
             codeInput.dispatchEvent(new Event('change', { bubbles: true }));
+            return 'FILLED';
+        })();
+    """.trimIndent()
 
+    /**
+     * Verifies React 18 committed state after filling the 6-digit code:
+     * button enabled, exact "Send to 1 device" target, and command preview contains code6.
+     */
+    fun gpsBullVerifySendReadyJs(code6: String): String = """
+        (function() {
             var sendBtn = Array.from(document.querySelectorAll('button')).find(function(b) {
                 return /send to \d+ device/i.test((b.innerText || '').trim());
             });
-            var readonlyCmd = document.querySelector('input[readonly][style*="monospace" i]');
+            var btnText = sendBtn ? (sendBtn.innerText || '').trim() : '';
+            var countMatch = btnText.match(/send to (\d+) device/i);
+            var deviceCount = countMatch ? parseInt(countMatch[1], 10) : 0;
+            var disabled = sendBtn ? !!sendBtn.disabled : true;
+
+            var readonlyCmd = document.querySelector('input[readonly][style*="monospace" i], textarea[readonly]');
+            var preview = readonlyCmd ? (readonlyCmd.value || '') : '';
+            var targetCode = ${q(code6.trim())};
+            var codeInPreview = preview === '' || preview.indexOf(targetCode) !== -1;
+
             return JSON.stringify({
-                status: 'FILLED',
-                preview: readonlyCmd ? (readonlyCmd.value || '') : '',
-                buttonText: sendBtn ? (sendBtn.innerText || '').trim() : '',
-                buttonDisabled: sendBtn ? !!sendBtn.disabled : true
+                ready: !disabled && deviceCount === 1 && codeInPreview,
+                buttonText: btnText,
+                deviceCount: deviceCount,
+                buttonDisabled: disabled,
+                preview: preview,
+                codeInPreview: codeInPreview
             });
         })();
     """.trimIndent()
@@ -651,53 +1443,165 @@ object AutomationScripts {
             var btn = Array.from(document.querySelectorAll('button')).find(function(b) {
                 return (b.innerText || '').trim().toLowerCase() === 'refresh';
             });
-            if (btn) {
+            if (btn && !btn.disabled) {
                 btn.click();
                 return 'CLICKED';
             }
-            return 'NO_BTN';
+            return btn ? 'BUSY' : 'NO_BTN';
         })();
     """.trimIndent()
 
     /**
-     * Checks Recent Commands table DOM AND optionally triggers a live check against GPSBull command-logs.
+     * Snapshots existing Recent Commands rows matching (imei, code6) BEFORE clicking Send to Device,
+     * so polling ignores pre-existing completed/failed rows from earlier attempts.
      */
-    fun gpsBullReadRecentCommandStatusJs(imei: String, code6: String): String = """
+    fun gpsBullSnapshotRecentCommandsJs(imei: String, code6: String): String = """
         (function() {
-            var rows = document.querySelectorAll('.mantine-datatable-table tbody tr, table tbody tr');
+            function mapCols(table) {
+                var idx = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
+                if (!table) return idx;
+                var ths = table.querySelectorAll('thead th');
+                for (var i = 0; i < ths.length; i++) {
+                    var h = (ths[i].innerText || ths[i].textContent || '').trim().toLowerCase();
+                    if (/when|time|date|created/.test(h)) idx.when = i;
+                    else if (/imei|device/.test(h)) idx.imei = i;
+                    else if (/command|cmd|payload/.test(h)) idx.cmd = i;
+                    else if (/status|state/.test(h)) idx.status = i;
+                    else if (/ack|resp|reply|result/.test(h)) idx.ack = i;
+                }
+                return idx;
+            }
+
+            var table = document.querySelector('.mantine-datatable-table, table');
+            var cols = mapCols(table);
+            var rows = table ? table.querySelectorAll('tbody tr') : [];
             var targetImei = ${q(imei.trim())};
             var targetCode = ${q(code6.trim())};
+            var whenKeys = [];
             for (var i = 0; i < rows.length; i++) {
                 var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
                     return (td.innerText || td.textContent || '').trim();
                 });
-                if (cells.length >= 6) {
-                    var rowImei = cells[1] || '';
-                    var rowCmd = cells[2] || '';
-                    var rowStatus = (cells[3] || '').toLowerCase();
-                    var rowAck = (cells[5] || '').trim();
-                    if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
-                        return JSON.stringify({
-                            found: true,
-                            when: cells[0] || '',
-                            imei: rowImei,
-                            command: rowCmd,
-                            status: rowStatus,
-                            ackText: rowAck,
-                            isOk: rowStatus.indexOf('completed') !== -1 && rowAck.toUpperCase().indexOf('OK') !== -1
-                        });
+                if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
+                var rowImei = cells[cols.imei] || '';
+                var rowCmd = cells[cols.cmd] || '';
+                if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
+                    var whenVal = cells[cols.when] || '';
+                    whenKeys.push(whenVal + '|' + rowImei + '|' + rowCmd);
+                }
+            }
+            return JSON.stringify({
+                matchCount: whenKeys.length,
+                whenKeys: whenKeys
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Reads ONLY a newly created Recent Commands row (compared against preSnapshotJson),
+     * with dynamic thead column mapping and strict \bOK\b ACK check excluding NOT OK / NOK / ERROR.
+     */
+    fun gpsBullReadNewRecentCommandStatusJs(
+        imei: String,
+        code6: String,
+        preSnapshotJson: String
+    ): String = """
+        (function() {
+            var preCount = 0;
+            var preKeys = {};
+            try {
+                var snap = JSON.parse(${q(preSnapshotJson)});
+                preCount = snap.matchCount || 0;
+                (snap.whenKeys || []).forEach(function(k) { preKeys[k] = true; });
+            } catch (e) {}
+
+            function mapCols(table) {
+                var idx = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
+                if (!table) return idx;
+                var ths = table.querySelectorAll('thead th');
+                for (var i = 0; i < ths.length; i++) {
+                    var h = (ths[i].innerText || ths[i].textContent || '').trim().toLowerCase();
+                    if (/when|time|date|created/.test(h)) idx.when = i;
+                    else if (/imei|device/.test(h)) idx.imei = i;
+                    else if (/command|cmd|payload/.test(h)) idx.cmd = i;
+                    else if (/status|state/.test(h)) idx.status = i;
+                    else if (/ack|resp|reply|result/.test(h)) idx.ack = i;
+                }
+                return idx;
+            }
+
+            var table = document.querySelector('.mantine-datatable-table, table');
+            var cols = mapCols(table);
+            var rows = table ? table.querySelectorAll('tbody tr') : [];
+            var targetImei = ${q(imei.trim())};
+            var targetCode = ${q(code6.trim())};
+            var matches = [];
+
+            for (var i = 0; i < rows.length; i++) {
+                var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
+                    return (td.innerText || td.textContent || '').trim();
+                });
+                if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
+                var rowImei = cells[cols.imei] || '';
+                var rowCmd = cells[cols.cmd] || '';
+                if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
+                    var rowWhen = cells[cols.when] || '';
+                    var rowStatus = (cells[cols.status] || '').toLowerCase();
+                    var rowAck = (cells.length > cols.ack ? cells[cols.ack] : '') || '';
+                    matches.push({
+                        when: rowWhen,
+                        imei: rowImei,
+                        command: rowCmd,
+                        status: rowStatus,
+                        ackText: rowAck.trim(),
+                        key: rowWhen + '|' + rowImei + '|' + rowCmd
+                    });
+                }
+            }
+
+            var picked = null;
+            if (matches.length > preCount) {
+                picked = matches[0];
+            } else {
+                for (var m = 0; m < matches.length; m++) {
+                    if (!preKeys[matches[m].key]) {
+                        picked = matches[m];
+                        break;
                     }
                 }
             }
-            return JSON.stringify({ found: false });
+
+            if (!picked) {
+                return JSON.stringify({ found: false, foundNew: false, totalMatches: matches.length });
+            }
+
+            var okRe = /\bOK\b/i;
+            var badAckRe = /\b(NOT\s*OK|NOK|FAIL(?:ED)?|ERROR|INVALID|DENIED|TIMEOUT)\b/i;
+            var isOk = picked.status.indexOf('completed') !== -1 &&
+                okRe.test(picked.ackText) &&
+                !badAckRe.test(picked.ackText);
+            var isFailed = picked.status.indexOf('fail') !== -1 ||
+                picked.status.indexOf('error') !== -1 ||
+                (picked.status.indexOf('completed') !== -1 && badAckRe.test(picked.ackText));
+
+            return JSON.stringify({
+                found: true,
+                foundNew: true,
+                when: picked.when,
+                imei: picked.imei,
+                command: picked.command,
+                status: picked.status,
+                ackText: picked.ackText,
+                isOk: isOk,
+                isFailed: isFailed
+            });
         })();
     """.trimIndent()
 
     // ==================== WORKFLOW 3: RECEIPT DOWNLOAD & LETTER UPLOAD ====================
 
     /**
-     * Installs window.open + PDF iframe/embed observer on fitmentReceipt.xhtml so whatever way
-     * Parivahan serves the certificate PDF (download, popup window, or embedded iframe), we capture it!
+     * Installs window.open hook on fitmentReceipt.xhtml to capture popup certificate URLs.
      */
     fun installReceiptInterceptorJs(): String = """
         (function() {
@@ -706,8 +1610,9 @@ object AutomationScripts {
             var origOpen = window.open;
             window.open = function(url, name, specs) {
                 try {
-                    if (url && window.AndroidBridge && window.AndroidBridge.onReceiptPopupUrl) {
-                        var absUrl = new URL(url, window.location.href).href;
+                    if (url && String(url).trim() !== '' && String(url).trim().toLowerCase() !== 'about:blank' &&
+                        window.AndroidBridge && window.AndroidBridge.onReceiptPopupUrl) {
+                        var absUrl = new URL(String(url), window.location.href).href;
                         window.AndroidBridge.onReceiptPopupUrl(absUrl);
                     }
                 } catch (e) {}
@@ -717,38 +1622,82 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    fun fillReceiptAndClickPrintJs(vehicleNo: String): String = """
-        (function() {
-            var input = document.getElementById('kitserial');
-            if (!input) return 'NO_INPUT';
-            input.focus();
-            input.value = ${q(vehicleNo.trim().uppercase())};
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
+    fun fillReceiptAndClickPrintJs(vehicleNo: String): String {
+        val cleanVeh = vehicleNo.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return """
+            (function() {
+                function isVisEnabled(el) {
+                    if (!el || el.disabled) return false;
+                    if ((el.className || '').indexOf('ui-state-disabled') !== -1) return false;
+                    var st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                    if (document.documentElement.clientWidth === 0) return true;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }
+                var input = document.getElementById('kitserial');
+                if (!input) return 'NO_INPUT';
+                input.focus();
+                input.value = ${q(cleanVeh)};
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+                try {
+                    input.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                } catch (e) {
+                    input.dispatchEvent(new Event('blur', { bubbles: false }));
+                }
+                input.blur();
 
-            var btn = document.getElementById('j_idt83');
-            if (!btn || (btn.innerText || '').trim().toLowerCase() !== 'print') {
-                var buttons = document.querySelectorAll('#mainPanel button, button.ui-button');
-                for (var i = 0; i < buttons.length; i++) {
-                    if ((buttons[i].innerText || buttons[i].textContent || '').trim().toLowerCase() === 'print') {
-                        btn = buttons[i];
-                        break;
+                var btn = document.getElementById('j_idt83');
+                if (!isVisEnabled(btn) || (btn.innerText || btn.textContent || '').trim().toLowerCase() !== 'print') {
+                    btn = null;
+                    var buttons = document.querySelectorAll('#mainPanel button, button.ui-button, input[type="submit"], input[type="button"]');
+                    for (var i = 0; i < buttons.length; i++) {
+                        if (!isVisEnabled(buttons[i])) continue;
+                        var txt = (buttons[i].innerText || buttons[i].textContent || buttons[i].value || '').trim().toLowerCase();
+                        if (txt === 'print') {
+                            btn = buttons[i];
+                            break;
+                        }
                     }
                 }
-            }
-            if (!btn) return 'NO_PRINT_BTN';
-            btn.click();
-            return 'CLICKED_PRINT';
-        })();
-    """.trimIndent()
+                if (!btn) return 'NO_PRINT_BTN';
+                btn.click();
+                return 'CLICKED_PRINT';
+            })();
+        """.trimIndent()
+    }
 
+    /**
+     * Finds embedded PDF URLs across iframes (including PrimeFaces <p:media> dynamiccontent),
+     * embed/object tags, and download links, resolving relative URLs cleanly.
+     */
     fun findEmbeddedPdfUrlJs(): String = """
         (function() {
-            var el = document.querySelector('iframe[src*="Servlet"], iframe[src*="pdf" i], iframe[src*="report" i], embed[src], object[data]');
-            if (el) {
-                var src = el.getAttribute('src') || el.getAttribute('data') || '';
-                if (src && src.indexOf('docUrl=&') === -1) {
-                    try { return new URL(src, window.location.href).href; } catch (e) { return src; }
+            var selectors = [
+                'iframe[src*="Servlet"]',
+                'iframe[src*="dynamiccontent" i]',
+                'iframe[src*="pdf" i]',
+                'iframe[src*="report" i]',
+                'iframe[src*="receipt" i]',
+                'iframe[src*="fitment" i]',
+                'iframe[src*="print" i]',
+                'embed[src]',
+                'object[data]',
+                'a[href*="dynamiccontent" i]',
+                'a[download][href]'
+            ];
+            var nodes = document.querySelectorAll(selectors.join(', '));
+            for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                var raw = (el.getAttribute('src') || el.getAttribute('data') || el.getAttribute('href') || '').trim();
+                if (!raw || raw.toLowerCase() === 'about:blank' || raw.indexOf('javascript:') === 0) continue;
+                if (raw.indexOf('docUrl=&') !== -1) continue;
+                try {
+                    return new URL(raw, window.location.href).href;
+                } catch (e) {
+                    return raw;
                 }
             }
             return '';
@@ -756,20 +1705,216 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Attaches our locally renamed PDF into PrimeFaces <p:fileUpload> inside #out_pnl via DataTransfer,
-     * triggering PrimeFaces's file queue, and returns the state so Kotlin can click Upload.
+     * Captures a receipt PDF via in-page JS fetch for:
+     * 1) data:application/pdf;base64,... URLs
+     * 2) blob:... URLs
+     * 3) PrimeFaces <p:fileDownload> / JSF form POST (when urlOrEmpty is blank or ends in .xhtml)
+     * Verifies %PDF magic bytes & 15 MB cap, then streams 24 KB-aligned base64 chunks to AndroidBridge.
+     */
+    fun fetchReceiptPdfViaInPagePostOrBlobJs(
+        urlOrEmpty: String,
+        vehicleNo: String,
+        transferId: String
+    ): String {
+        val cleanVeh = vehicleNo.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return """
+            (function() {
+                if (!window.AndroidBridge || !window.AndroidBridge.onReceiptChunkStart ||
+                    !window.AndroidBridge.onReceiptChunk || !window.AndroidBridge.onReceiptChunkEnd) {
+                    return 'NO_BRIDGE';
+                }
+                var tid = ${q(transferId)};
+                var url = ${q(urlOrEmpty.trim())};
+                var maxBytes = 15 * 1024 * 1024;
+
+                function fail(msg) {
+                    try { window.AndroidBridge.onReceiptChunkEnd(tid, false, String(msg || 'ERROR')); } catch (ignore) {}
+                }
+
+                function streamBuffer(buf) {
+                    var bytes = new Uint8Array(buf);
+                    if (bytes.length < 4 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+                        fail('NOT_PDF');
+                        return;
+                    }
+                    if (bytes.length > maxBytes) {
+                        fail('PDF_TOO_LARGE');
+                        return;
+                    }
+                    window.AndroidBridge.onReceiptChunkStart(tid);
+                    // 24576 bytes is divisible by 3 -> 32768-char clean Base64 chunks, stack-safe on API 24+
+                    var sliceSize = 24576;
+                    for (var off = 0; off < bytes.length; off += sliceSize) {
+                        var end = Math.min(off + sliceSize, bytes.length);
+                        var bin = '';
+                        for (var sub = off; sub < end; sub += 8192) {
+                            var subEnd = Math.min(sub + 8192, end);
+                            bin += String.fromCharCode.apply(null, bytes.subarray(sub, subEnd));
+                        }
+                        window.AndroidBridge.onReceiptChunk(tid, btoa(bin));
+                    }
+                    window.AndroidBridge.onReceiptChunkEnd(tid, true, '');
+                }
+
+                if (url.toLowerCase().indexOf('data:') === 0) {
+                    try {
+                        var comma = url.indexOf(',');
+                        if (comma === -1) { fail('INVALID_DATA_URL'); return 'STARTED'; }
+                        var b64 = url.slice(comma + 1).replace(/\s+/g, '');
+                        window.AndroidBridge.onReceiptChunkStart(tid);
+                        for (var i = 0; i < b64.length; i += 65536) {
+                            window.AndroidBridge.onReceiptChunk(tid, b64.slice(i, i + 65536));
+                        }
+                        window.AndroidBridge.onReceiptChunkEnd(tid, true, '');
+                    } catch (e) { fail(e); }
+                    return 'STARTED';
+                }
+
+                if (url.toLowerCase().indexOf('blob:') === 0) {
+                    fetch(url).then(function(r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.arrayBuffer();
+                    }).then(streamBuffer).catch(fail);
+                    return 'STARTED';
+                }
+
+                // JSF / PrimeFaces <p:fileDownload> form POST replay
+                try {
+                    var input = document.getElementById('kitserial');
+                    var form = (input && input.form) || document.forms[0];
+                    if (!form) { fail('NO_FORM'); return 'STARTED'; }
+                    if (input && ${q(cleanVeh)}) input.value = ${q(cleanVeh)};
+
+                    var params = new URLSearchParams();
+                    var fd = new FormData(form);
+                    fd.forEach(function(v, k) {
+                        if (typeof v === 'string') params.append(k, v);
+                    });
+
+                    var btn = document.getElementById('j_idt83');
+                    if (!btn || (btn.innerText || btn.textContent || '').trim().toLowerCase() !== 'print') {
+                        var candidates = form.querySelectorAll('button, input[type="submit"], input[type="button"]');
+                        for (var j = 0; j < candidates.length; j++) {
+                            var txt = (candidates[j].innerText || candidates[j].textContent || candidates[j].value || '').trim().toLowerCase();
+                            if (txt === 'print') { btn = candidates[j]; break; }
+                        }
+                    }
+                    if (btn && btn.name) {
+                        params.set(btn.name, btn.value || btn.name);
+                    }
+
+                    var actionUrl = form.getAttribute('action')
+                        ? new URL(form.getAttribute('action'), window.location.href).href
+                        : window.location.href;
+
+                    fetch(actionUrl, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: params.toString()
+                    }).then(function(r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.arrayBuffer();
+                    }).then(streamBuffer).catch(fail);
+                } catch (e) {
+                    fail(e);
+                }
+                return 'STARTED';
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Tier-1 zero-OOM upload: clicks the PrimeFaces <p:fileUpload> file input so MainActivity.onShowFileChooser
+     * supplies the FileProvider URI directly without Base64 IPC transfer.
+     */
+    fun triggerUploadFileChooserJs(): String = """
+        (function() {
+            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
+            var fileInput = panel.querySelector('input[type="file"]');
+            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
+            fileInput.click();
+            return JSON.stringify({ status: 'CLICKED_CHOOSER' });
+        })();
+    """.trimIndent()
+
+    fun uploadChunkInitJs(): String = """
+        (function() {
+            window.__vltdUploadChunks = [];
+            return 'OK';
+        })();
+    """.trimIndent()
+
+    fun uploadChunkAppendJs(chunk: String): String = """
+        (function() {
+            if (!window.__vltdUploadChunks) window.__vltdUploadChunks = [];
+            window.__vltdUploadChunks.push(${q(chunk)});
+            return 'OK';
+        })();
+    """.trimIndent()
+
+    /**
+     * Reassembles chunked Base64 PDF inside WebView, attaches it to PrimeFaces <p:fileUpload> via DataTransfer,
+     * and dispatches native 'change' ONCE (only invoking jQuery fallback if PrimeFaces didn't queue a row).
+     */
+    fun uploadChunkAttachJs(fileName: String): String = """
+        (function() {
+            var chunks = window.__vltdUploadChunks;
+            window.__vltdUploadChunks = null;
+            if (!chunks || !chunks.length) {
+                return JSON.stringify({ status: 'ERROR', message: 'No PDF chunks buffered' });
+            }
+            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
+            var fileInput = panel.querySelector('input[type="file"]');
+            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
+
+            try {
+                var b64 = chunks.join('');
+                chunks = null;
+                var binStr = atob(b64);
+                b64 = null;
+                var len = binStr.length;
+                var bytes = new Uint8Array(len);
+                for (var i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+                binStr = null;
+
+                var file = new File([bytes], ${q(fileName)}, { type: 'application/pdf' });
+                var dt = new DataTransfer();
+                dt.items.add(file);
+                fileInput.files = dt.files;
+
+                var beforeRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
+                fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+                var afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
+                var uploadReady = !!panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
+
+                // Only fire jQuery trigger if native change did not queue into PrimeFaces FileUpload
+                if (afterRows <= beforeRows && !uploadReady && window.jQuery) {
+                    try { jQuery(fileInput).trigger('change'); } catch (ignore) {}
+                    afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
+                }
+                return JSON.stringify({
+                    status: 'ATTACHED',
+                    fileCount: fileInput.files.length,
+                    queuedRows: afterRows
+                });
+            } catch (e) {
+                return JSON.stringify({ status: 'ERROR', message: String(e) });
+            }
+        })();
+    """.trimIndent()
+
+    /**
+     * Single-shot Base64 attach helper (kept for small PDFs / backward compatibility; dispatches change ONCE).
      */
     fun attachBase64PdfToUploadWidgetJs(base64Data: String, fileName: String): String = """
         (function() {
-            var dlg = document.getElementById('primefacesmessagedlg');
-            if (dlg && window.getComputedStyle(dlg).display !== 'none') {
-                return JSON.stringify({ status: 'BLOCKED_DIALOG', message: (dlg.innerText || '').trim() });
-            }
-            var panel = document.getElementById('out_pnl') || document;
+            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
             var fileInput = panel.querySelector('input[type="file"]');
-            if (!fileInput) {
-                return JSON.stringify({ status: 'NO_FILE_INPUT' });
-            }
+            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
             try {
                 var binStr = atob(${q(base64Data)});
                 var len = binStr.length;
@@ -779,30 +1924,79 @@ object AutomationScripts {
                 var dt = new DataTransfer();
                 dt.items.add(file);
                 fileInput.files = dt.files;
+
+                var beforeRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
                 fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-                if (window.jQuery) {
+                var afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
+                var uploadReady = !!panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
+                if (afterRows <= beforeRows && !uploadReady && window.jQuery) {
                     try { jQuery(fileInput).trigger('change'); } catch (ignore) {}
+                    afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
                 }
-                return JSON.stringify({ status: 'ATTACHED', fileCount: fileInput.files.length });
+                return JSON.stringify({
+                    status: 'ATTACHED',
+                    fileCount: fileInput.files.length,
+                    queuedRows: afterRows
+                });
             } catch (e) {
                 return JSON.stringify({ status: 'ERROR', message: String(e) });
             }
         })();
     """.trimIndent()
 
+    /**
+     * Inspects PrimeFaces <p:fileUpload> queue & error state inside #out_pnl / .ui-fileupload.
+     */
+    fun checkUploadQueuedStateJs(): String = """
+        (function() {
+            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return JSON.stringify({ hasPanel: false, queuedRows: 0, hasUploadBtn: false, widgetErrors: [] });
+            var rows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
+            var fileInput = panel.querySelector('input[type="file"]');
+            var inputFiles = (fileInput && fileInput.files) ? fileInput.files.length : 0;
+            var uploadBtn = panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
+            var widgetErrors = [];
+            panel.querySelectorAll('.ui-messages-error li, .ui-messages-error-detail, .ui-messages-error-summary').forEach(function(n) {
+                var t = (n.innerText || n.textContent || '').trim();
+                if (t && widgetErrors.indexOf(t) === -1) widgetErrors.push(t);
+            });
+            return JSON.stringify({
+                hasPanel: true,
+                queuedRows: rows,
+                inputFiles: inputFiles,
+                hasUploadBtn: !!uploadBtn,
+                widgetErrors: widgetErrors
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Strictly scoped to #out_pnl / .ui-fileupload so we never accidentally click page nav links.
+     */
     fun clickUploadFitmentButtonJs(): String = """
         (function() {
-            var panel = document.getElementById('out_pnl') || document;
-            var btn = panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled)');
-            if (!btn) {
-                var candidates = panel.querySelectorAll('button, input[type="submit"]');
+            function isVisEnabled(el) {
+                if (!el || el.disabled) return false;
+                if ((el.className || '').indexOf('ui-state-disabled') !== -1) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return 'NO_UPLOAD_PANEL';
+
+            var btn = panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
+            if (!isVisEnabled(btn)) {
+                btn = null;
+                var candidates = panel.querySelectorAll('button, input[type="submit"], input[type="button"]');
                 for (var i = 0; i < candidates.length; i++) {
-                    var txt = (candidates[i].innerText || candidates[i].value || '').trim().toLowerCase();
-                    if (txt === 'upload' || txt.indexOf('upload') !== -1) {
-                        if (!candidates[i].disabled && candidates[i].className.indexOf('ui-state-disabled') === -1) {
-                            btn = candidates[i];
-                            break;
-                        }
+                    if (!isVisEnabled(candidates[i])) continue;
+                    var txt = (candidates[i].innerText || candidates[i].textContent || candidates[i].value || '').trim().toLowerCase();
+                    if (txt === 'upload') {
+                        btn = candidates[i];
+                        break;
                     }
                 }
             }

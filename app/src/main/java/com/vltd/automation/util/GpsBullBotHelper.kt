@@ -7,9 +7,11 @@ object GpsBullBotHelper {
     const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
     const val WHATSAPP_STANDARD_PACKAGE = "com.whatsapp"
 
+    private val ASCII_IMEI_REGEX = Regex("^[0-9]{7,22}$")
+
     fun isValidImei(raw: String): Boolean {
         val digits = raw.trim()
-        return digits.matches(Regex("^\\d{7,22}$"))
+        return ASCII_IMEI_REGEX.matches(digits)
     }
 
     fun buildWhatsAppLookupUrl(rawImei: String): String {

@@ -2,6 +2,7 @@ package com.vltd.automation
 
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WhatsAppDetailsParserTest {
@@ -10,41 +11,107 @@ class WhatsAppDetailsParserTest {
     fun parsesStandardWhatsAppDetailsBlock() {
         val sample = """
             *Details* ✓
-            UID: 261217170567997
-            Vahan: GPSB4GA122670567997
-            IMEI: 864000082479879
-            ICCID: 89914909100062392648
+            UID: 100000000000001
+            Vahan: GPSB4GA000000000001
+            IMEI: 860000000000001
+            ICCID: 89910000000000000001
             Device Type: Growspace
-            Phone 1: 5754343890213
+            Phone 1: 9999999999
         """.trimIndent()
 
         val parsed = WhatsAppDetailsParser.parseDeviceMessage(sample)
-        assertEquals("GPSB4GA122670567997", parsed.vahanSerial)
-        assertEquals("864000082479879", parsed.imei)
-        assertEquals("89914909100062392648", parsed.iccid)
-        assertEquals("261217170567997", parsed.uid)
+        assertEquals("GPSB4GA000000000001", parsed.vahanSerial)
+        assertEquals("860000000000001", parsed.imei)
+        assertEquals("89910000000000000001", parsed.iccid)
+        assertEquals("100000000000001", parsed.uid)
         assertEquals("Growspace", parsed.deviceType)
     }
 
     @Test
-    fun parsesAlternateFormatsAndFallbackSerial() {
-        val alt = "Device info -> vahan no - gpsb4ga112661358896 | imei=866192079488589"
+    fun parsesBoldMarkdownVariantLabelsAndCrlf() {
+        val sample = "*UID No.:* 100000000000002\r\n" +
+            "*Vahan No.:* *gpsb4ga000000000002*\r\n" +
+            "*IMEI No.:* 860000000000002\r\n" +
+            "*SIM ICC-ID:* 89910000000000000002\r\n" +
+            "*Device Type:* *Growspace 4G*\r\n"
+
+        val parsed = WhatsAppDetailsParser.parseDeviceMessage(sample)
+        assertEquals("GPSB4GA000000000002", parsed.vahanSerial)
+        assertEquals("860000000000002", parsed.imei)
+        assertEquals("89910000000000000002", parsed.iccid)
+        assertEquals("100000000000002", parsed.uid)
+        assertEquals("Growspace 4G", parsed.deviceType)
+    }
+
+    @Test
+    fun stripsWhatsAppInvisibleCharsAndNbsp() {
+        val sample = "\uFEFF\u200EVahan\u00A0:\u200B GPSB4GA000000000003\u200F\n" +
+            "\u200BIMEI\u00A0-\u00A0860000000000003\n" +
+            "ICC\u00A0ID:\u200E89910000000000000003"
+
+        val parsed = WhatsAppDetailsParser.parseDeviceMessage(sample)
+        assertEquals("GPSB4GA000000000003", parsed.vahanSerial)
+        assertEquals("860000000000003", parsed.imei)
+        assertEquals("89910000000000000003", parsed.iccid)
+    }
+
+    @Test
+    fun classifiesBareSingleTokensAccurately() {
+        // Bare 15-digit numeric must be IMEI, NOT vahanSerial
+        val bareImei = WhatsAppDetailsParser.parseDeviceMessage("860000000000004")
+        assertEquals("860000000000004", bareImei.imei)
+        assertEquals("", bareImei.vahanSerial)
+        assertEquals("", bareImei.iccid)
+
+        // Bare 20-char 89... must be ICCID, NOT vahanSerial
+        val bareIccid = WhatsAppDetailsParser.parseDeviceMessage("89910000000000000004")
+        assertEquals("89910000000000000004", bareIccid.iccid)
+        assertEquals("", bareIccid.vahanSerial)
+        assertEquals("", bareIccid.imei)
+
+        // Bare alphanumeric with letter maps to vahanSerial
+        val bareSerial = WhatsAppDetailsParser.parseDeviceMessage("GPSB4GA000000000004")
+        assertEquals("GPSB4GA000000000004", bareSerial.vahanSerial)
+        assertEquals("", bareSerial.imei)
+    }
+
+    @Test
+    fun parsesAlternateFormatsAndHandlesBlankInput() {
+        val alt = "Device info -> vahan no - gpsb4ga000000000005 | imei=860000000000005"
         val parsed = WhatsAppDetailsParser.parseDeviceMessage(alt)
-        assertEquals("GPSB4GA112661358896", parsed.vahanSerial)
-        assertEquals("866192079488589", parsed.imei)
+        assertEquals("GPSB4GA000000000005", parsed.vahanSerial)
+        assertEquals("860000000000005", parsed.imei)
 
-        val bare = "Just serial GPSB4GA102680753160 here"
-        assertEquals("GPSB4GA102680753160", WhatsAppDetailsParser.parseDeviceMessage(bare).vahanSerial)
+        val bareInSentence = "Just serial GPSB4GA000000000006 here"
+        assertEquals("GPSB4GA000000000006", WhatsAppDetailsParser.parseDeviceMessage(bareInSentence).vahanSerial)
+
+        val empty = WhatsAppDetailsParser.parseDeviceMessage("   \u200B  ")
+        assertEquals("", empty.vahanSerial)
+        assertEquals("", empty.imei)
+        assertEquals("", empty.iccid)
     }
 
     @Test
-    fun extractsActvSixDigitCodeFromVahanMessage() {
-        val msg = "Kindly send the activation message ACTV,548422,9002481874/ 919873012938 to the Primary MSISDN (5754343446327)"
-        assertEquals("548422", WhatsAppDetailsParser.extractActvCode(msg))
+    fun extractsActvCodeAndAvoidsNonSixDigitOrMsisdnCollisions() {
+        val msg = "Kindly send the activation message ACTV,123456,9999999999/ 919999999998 to the Primary MSISDN (5000000000001)"
+        assertEquals("123456", WhatsAppDetailsParser.extractActvCode(msg))
+
+        assertEquals("654321", WhatsAppDetailsParser.extractActvCode("ACTV: 654321"))
+        assertEquals("234567", WhatsAppDetailsParser.extractActvCode("Activation code: 234567"))
+        assertEquals("345678", WhatsAppDetailsParser.extractActvCode("Activation OTP - 345678"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("ACTV,12345"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("ACTV,1234567"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("Primary MSISDN (5000000000001)"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("   "))
     }
 
     @Test
-    fun sanitizesVehicleFilenameProperly() {
-        assertEquals("GJ06BX6624", WhatsAppDetailsParser.sanitizeForFilename(" gj-06 bx 6624 "))
+    fun sanitizesVehicleFilenameAgainstTraversalAndSymbols() {
+        assertEquals("GJ01XX0001", WhatsAppDetailsParser.sanitizeForFilename(" gj-01 xx 0001 "))
+        val traversed = WhatsAppDetailsParser.sanitizeForFilename("../../etc/passwd")
+        assertEquals("ETCPASSWD", traversed)
+        assertTrue(!traversed.contains("/") && !traversed.contains("."))
+        assertEquals("VEHICLE", WhatsAppDetailsParser.sanitizeForFilename("  ---***///  "))
+        assertEquals("VEHICLE", WhatsAppDetailsParser.sanitizeForFilename(""))
     }
 }

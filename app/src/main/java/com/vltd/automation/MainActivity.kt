@@ -1,52 +1,74 @@
 package com.vltd.automation
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.GradientDrawable
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.text.Editable
 import android.text.TextWatcher
+import android.text.method.ScrollingMovementMethod
+import android.util.Base64
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
-import android.widget.ListView
+import android.widget.Filter
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputLayout
 import com.vltd.automation.data.AppPreferences
 import com.vltd.automation.data.VahanConstants
 import com.vltd.automation.databinding.ActivityMainBinding
+import com.vltd.automation.databinding.DialogFilesBinding
 import com.vltd.automation.databinding.DialogUpdateAvailableBinding
 import com.vltd.automation.model.ActivationStatusResult
 import com.vltd.automation.model.AddVltdInput
 import com.vltd.automation.model.BannerSeverity
+import com.vltd.automation.model.ParsedDeviceDetails
 import com.vltd.automation.model.PortalTab
 import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.model.SelectOption
 import com.vltd.automation.parser.WhatsAppDetailsParser
+import com.vltd.automation.security.UrlValidator
 import com.vltd.automation.storage.LocalMediaStorage
 import com.vltd.automation.update.AppUpdateChecker
 import com.vltd.automation.update.AppUpdateInfo
@@ -54,30 +76,79 @@ import com.vltd.automation.update.UpdateCheckResult
 import com.vltd.automation.util.GpsBullBotHelper
 import com.vltd.automation.webview.AutomationEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPreferences
+    private lateinit var uiDraftPrefs: SharedPreferences
     private lateinit var storage: LocalMediaStorage
     private lateinit var engine: AutomationEngine
 
     private var activePortal: PortalTab = PortalTab.VAHAN
     private var currentJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var selectedPdfFile: File? = null
+
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
+    @Volatile
+    private var selectedStateLabel: String = VahanConstants.DEFAULT_VAHAN_STATE_LABEL
     private var selectedRtoCode: String = ""
+    @Volatile
+    private var selectedRtoLabel: String = ""
+
+    private var isProgrammaticUpdate: Boolean = false
+    private var lastKnownVahanSerial: String = ""
     private var lastBackPressMs: Long = 0L
+    private var legacyStoragePermissionRequested: Boolean = false
+
+    @Volatile
+    private var lastKeepAliveMs: Long = 0L
+
+    @Volatile
+    private var pendingAutoUploadUri: Uri? = null
+
+    @Volatile
+    private var pendingAutoUploadExpiryMs: Long = 0L
 
     private var webFileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val activePopupWebViews = mutableSetOf<WebView>()
+    private val activeDialogs = mutableSetOf<AlertDialog>()
+
+    private var cachedDownloadedApk: File? = null
+    private var cachedDownloadedVersion: String = ""
+
+    // Chunked receipt transfer buffer (accessed strictly on Main thread via runUiIfAlive)
+    private var activeReceiptTransferId: String = ""
+    private val receiptChunkBuffer = StringBuilder()
+    private var receiptTransferOverflowed: Boolean = false
+
+    private val legacyStoragePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            runUiIfAlive {
+                Toast.makeText(
+                    this,
+                    "Storage permission denied — files will still be saved inside App Storage.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     private val webFileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -95,28 +166,45 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            ensureLegacyStoragePermissionIfNeeded()
             val veh = binding.etReceiptVehicleNo.text?.toString().orEmpty()
                 .ifBlank { currentPrimaryVehicleNo() }
                 .ifBlank { "VEHICLE" }
             lifecycleScope.launch {
+                onStatus("Importing PDF for $veh...", BannerSeverity.RUNNING, currentJob?.isActive == true)
                 val res = storage.importPickedPdf(uri, veh)
-                res.onSuccess { entry ->
-                    onReceiptPdfSaved(entry)
-                    onStatus("PDF ready for upload: ${entry.displayName}", BannerSeverity.SUCCESS, false)
-                }.onFailure { ex ->
-                    onStatus("Could not import PDF: ${ex.message}", BannerSeverity.ERROR, false)
+                runUiIfAlive {
+                    res.onSuccess { entry ->
+                        onReceiptPdfSaved(entry)
+                        onStatus("PDF ready for upload: ${entry.displayName}", BannerSeverity.SUCCESS, false)
+                    }.onFailure { ex ->
+                        onStatus("Could not import PDF: ${ex.message}", BannerSeverity.ERROR, false)
+                    }
                 }
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(savedInstanceState)
+
+        val toolbarColor = ContextCompat.getColor(this, R.color.vltd_toolbar)
+        val cardColor = ContextCompat.getColor(this, R.color.vltd_card)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(toolbarColor),
+            navigationBarStyle = SystemBarStyle.light(cardColor, toolbarColor)
+        )
+
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        setupWindowInsets()
 
-        prefs = AppPreferences(this)
-        storage = LocalMediaStorage(this)
+        prefs = AppPreferences(applicationContext)
+        uiDraftPrefs = applicationContext.getSharedPreferences(UI_DRAFT_PREFS_NAME, Context.MODE_PRIVATE)
+        storage = LocalMediaStorage(applicationContext)
+
+        binding.tvPersistentAlertBody.movementMethod = ScrollingMovementMethod()
 
         setupWebViews()
 
@@ -139,7 +227,23 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         updateParsedPreview()
         renderAuditLogs()
         setupBackNavigation()
+
+        if (!prefs.isSecureStorageAvailable) {
+            showPersistentAlert(
+                "Secure Storage Unavailable",
+                "Android Keystore encryption is unavailable on this device. Sensitive credentials and PII drafts are kept in memory only and will not persist after closing the app.",
+                isError = false
+            )
+        }
+
+        lastKeepAliveMs = System.currentTimeMillis()
         startVahanKeepAliveLoop()
+
+        // Background housekeeping: prune old internal files & stale update APKs off main thread
+        lifecycleScope.launch(Dispatchers.IO) {
+            storage.cleanupOldFiles(14)
+            AppUpdateChecker.cleanupStaleUpdates(applicationContext)
+        }
 
         // Load both persistent portals so sessions stay warm in parallel
         binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
@@ -149,20 +253,115 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         if (prefs.autoCheckUpdates) {
             lifecycleScope.launch {
                 delay(2_500)
-                checkForAppUpdates(manual = false)
+                if (!isFinishing && !isDestroyed) {
+                    checkForAppUpdates(manual = false)
+                }
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::binding.isInitialized) {
+            binding.vahanWebView.onResume()
+            binding.gpsBullWebView.onResume()
+        }
+    }
+
     override fun onPause() {
+        if (::binding.isInitialized) {
+            saveDraftInputs()
+            CookieManager.getInstance().flush()
+            binding.vahanWebView.onPause()
+            binding.gpsBullWebView.onPause()
+        }
         super.onPause()
-        saveDraftInputs()
-        CookieManager.getInstance().flush()
     }
 
     override fun onDestroy() {
         currentJob?.cancel()
+        updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
+
+        dismissActiveDialogs()
+
+        webFileChooserCallback?.onReceiveValue(null)
+        webFileChooserCallback = null
+        pendingAutoUploadUri = null
+        pendingAutoUploadExpiryMs = 0L
+        clearReceiptChunkBuffer()
+
+        activePopupWebViews.toList().forEach { popup ->
+            runCatching {
+                popup.stopLoading()
+                popup.webViewClient = WebViewClient()
+                popup.setDownloadListener(null)
+                popup.destroy()
+            }
+        }
+        activePopupWebViews.clear()
+
+        if (::binding.isInitialized) {
+            destroyWebView(binding.vahanWebView, removeBridge = true)
+            destroyWebView(binding.gpsBullWebView, removeBridge = false)
+            binding.webViewContainer.removeAllViews()
+        }
+
         super.onDestroy()
+    }
+
+    // ==================== ANDROID 15 EDGE-TO-EDGE WINDOW INSETS ====================
+
+    private fun setupWindowInsets() {
+        val toolbarInitLeft = binding.toolbar.paddingLeft
+        val toolbarInitTop = binding.toolbar.paddingTop
+        val toolbarInitRight = binding.toolbar.paddingRight
+        val toolbarInitBottom = binding.toolbar.paddingBottom
+
+        val rootInitLeft = binding.mainContentRoot.paddingLeft
+        val rootInitTop = binding.mainContentRoot.paddingTop
+        val rootInitRight = binding.mainContentRoot.paddingRight
+        val rootInitBottom = binding.mainContentRoot.paddingBottom
+
+        val bottomNavInitLeft = binding.bottomNav.paddingLeft
+        val bottomNavInitTop = binding.bottomNav.paddingTop
+        val bottomNavInitRight = binding.bottomNav.paddingRight
+        val bottomNavInitBottom = binding.bottomNav.paddingBottom
+
+        // Prevent BottomNavigationView's internal inset handler from double-padding
+        ViewCompat.setOnApplyWindowInsetsListener(binding.bottomNav) { _, insets -> insets }
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
+            val sysAndCutout = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0
+
+            binding.toolbar.setPadding(
+                toolbarInitLeft,
+                toolbarInitTop + sysAndCutout.top,
+                toolbarInitRight,
+                toolbarInitBottom
+            )
+
+            binding.mainContentRoot.setPadding(
+                rootInitLeft + sysAndCutout.left,
+                rootInitTop,
+                rootInitRight + sysAndCutout.right,
+                if (imeVisible) rootInitBottom + ime.bottom else rootInitBottom
+            )
+
+            binding.bottomNav.setPadding(
+                bottomNavInitLeft,
+                bottomNavInitTop,
+                bottomNavInitRight,
+                if (imeVisible) bottomNavInitBottom else bottomNavInitBottom + sysAndCutout.bottom
+            )
+
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(binding.root)
     }
 
     // ==================== DUAL PERSISTENT WEBVIEWS ====================
@@ -181,7 +380,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         portal: PortalTab,
         cookieManager: CookieManager
     ) {
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(webView, false)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -189,26 +388,66 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             loadWithOverviewMode = true
             builtInZoomControls = true
             displayZoomControls = false
-            setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            allowFileAccess = true
-            allowContentAccess = true
+            setSupportMultipleWindows(portal == PortalTab.VAHAN)
+            javaScriptCanOpenWindowsAutomatically = (portal == PortalTab.VAHAN)
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        webView.addJavascriptInterface(AndroidJsBridge(), "AndroidBridge")
+        // Attach JS bridge strictly to Vahan WebView (never to GPSBull)
+        if (portal == PortalTab.VAHAN) {
+            webView.addJavascriptInterface(AndroidJsBridge(), JS_BRIDGE_NAME)
+        }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val targetUrl = request?.url?.toString().orEmpty()
+                if (targetUrl.isBlank()) return true
+                if (targetUrl.equals("about:blank", ignoreCase = true)) return false
+
+                val allowed = when (portal) {
+                    PortalTab.VAHAN -> UrlValidator.isTrustedVahanUrl(targetUrl)
+                    PortalTab.GPSBULL -> UrlValidator.isTrustedGpsBullUrl(targetUrl)
+                }
+                if (!allowed) {
+                    runUiIfAlive {
+                        onStatus(
+                            "Blocked navigation outside trusted ${portal.name} portal.",
+                            BannerSeverity.WARNING,
+                            isRunning = currentJob?.isActive == true
+                        )
+                    }
+                    return true
+                }
+                return false
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                if (isFinishing || isDestroyed) return
+                val safeUrl = url.orEmpty()
                 if (portal == activePortal) {
                     binding.webProgressBar.visibility = View.VISIBLE
                 }
+                if (::engine.isInitialized) {
+                    engine.notifyPageStarted(portal, safeUrl)
+                }
+                updateBrowserNavButtons()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (isFinishing || isDestroyed) return
                 CookieManager.getInstance().flush()
                 if (portal == activePortal) {
                     binding.webProgressBar.visibility = View.GONE
@@ -218,17 +457,68 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     updateVahanSessionBadge(safeUrl)
                 }
                 updateBrowserStatusText(portal, safeUrl)
+                updateBrowserNavButtons()
                 if (::engine.isInitialized) {
                     engine.notifyPageFinished(portal, safeUrl)
                 }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (isFinishing || isDestroyed || request?.isForMainFrame != true) return
+                val desc = error?.description?.toString().orEmpty().ifBlank { "Network error" }
+                handlePortalLoadError(portal, desc)
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (isFinishing || isDestroyed || request?.isForMainFrame != true) return
+                val statusCode = errorResponse?.statusCode ?: return
+                if (statusCode >= 500) {
+                    val desc = "HTTP $statusCode ${errorResponse.reasonPhrase.orEmpty()}".trim()
+                    handlePortalLoadError(portal, desc)
+                }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail?.didCrash() == true
+                val reason = if (crashed) {
+                    "WebView renderer crashed"
+                } else {
+                    "WebView renderer closed by system"
+                }
+                if (::engine.isInitialized) {
+                    engine.notifyPageError(portal, reason)
+                }
+                runUiIfAlive {
+                    onStatus(
+                        "$reason (${portal.name}). Tap Reload or reopen the app.",
+                        BannerSeverity.ERROR,
+                        isRunning = false
+                    )
+                }
+                return true
             }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (isFinishing || isDestroyed) return
                 if (portal == activePortal) {
                     binding.webProgressBar.progress = newProgress
-                    binding.webProgressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                    binding.webProgressBar.visibility =
+                        if (newProgress in 1..99) View.VISIBLE else View.GONE
                 }
             }
 
@@ -237,7 +527,27 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
+                if (isFinishing || isDestroyed || filePathCallback == null) return false
                 webFileChooserCallback?.onReceiveValue(null)
+                webFileChooserCallback = null
+
+                // Tier-1 zero-OOM auto-upload for Vahan Upload Fitment Letter
+                if (portal == PortalTab.VAHAN) {
+                    val autoUri = pendingAutoUploadUri
+                    val expiry = pendingAutoUploadExpiryMs
+                    if (autoUri != null) {
+                        pendingAutoUploadUri = null
+                        pendingAutoUploadExpiryMs = 0L
+                        if (System.currentTimeMillis() <= expiry) {
+                            filePathCallback.onReceiveValue(arrayOf(autoUri))
+                            if (::engine.isInitialized) {
+                                engine.notifyAutoUploadFileConsumed()
+                            }
+                            return true
+                        }
+                    }
+                }
+
                 webFileChooserCallback = filePathCallback
                 return runCatching {
                     val intent = fileChooserParams?.createIntent()
@@ -259,28 +569,103 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                // Capture popup PDF / report URLs opened by Vahan Print without disturbing active tab
+                if (portal != PortalTab.VAHAN || isFinishing || isDestroyed) return false
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val popupCapture = WebView(this@MainActivity)
+
+                val popupCapture = WebView(this@MainActivity).apply {
+                    settings.apply {
+                        javaScriptEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        setGeolocationEnabled(false)
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    }
+                }
+                activePopupWebViews.add(popupCapture)
+                val handled = AtomicBoolean(false)
+
+                fun destroyPopupAsync() {
+                    runUiIfAlive {
+                        activePopupWebViews.remove(popupCapture)
+                        runCatching { popupCapture.stopLoading() }
+                        binding.root.post {
+                            runCatching {
+                                popupCapture.webViewClient = WebViewClient()
+                                popupCapture.setDownloadListener(null)
+                                popupCapture.destroy()
+                            }
+                        }
+                    }
+                }
+
+                fun capturePopupUrl(
+                    candidateUrl: String?,
+                    mimeType: String? = null,
+                    contentDisposition: String? = null
+                ) {
+                    val raw = candidateUrl?.trim().orEmpty()
+                    if (raw.isBlank() || raw.equals("about:blank", ignoreCase = true)) return
+                    if (!handled.compareAndSet(false, true)) return
+                    val resolved = UrlValidator.resolveAgainst(binding.vahanWebView.url, raw)
+                    destroyPopupAsync()
+                    when {
+                        UrlValidator.isTrustedVahanDownloadUrl(resolved) -> {
+                            handleDetectedReceiptUrl(resolved, mimeType, contentDisposition)
+                        }
+                        resolved.startsWith("blob:", ignoreCase = true) ||
+                            resolved.startsWith("data:", ignoreCase = true) -> {
+                            if (::engine.isInitialized) {
+                                engine.tryConsumeReceiptDownload(resolved, mimeType, contentDisposition)
+                            }
+                        }
+                        else -> {
+                            runUiIfAlive {
+                                onStatus(
+                                    "Blocked untrusted popup download URL.",
+                                    BannerSeverity.WARNING,
+                                    isRunning = currentJob?.isActive == true
+                                )
+                            }
+                        }
+                    }
+                }
+
                 popupCapture.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val popupUrl = request?.url?.toString().orEmpty()
-                        if (popupUrl.isNotBlank()) handleDetectedReceiptUrl(popupUrl)
-                        popupCapture.destroy()
+                        capturePopupUrl(request?.url?.toString())
                         return true
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        val popupUrl = url.orEmpty()
-                        if (popupUrl.isNotBlank() && popupUrl != "about:blank") {
-                            handleDetectedReceiptUrl(popupUrl)
-                            popupCapture.destroy()
+                        capturePopupUrl(url)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true && handled.compareAndSet(false, true)) {
+                            destroyPopupAsync()
                         }
                     }
                 }
+
+                popupCapture.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                    capturePopupUrl(url, mimeType, contentDisposition)
+                }
+
+                // Auto-destroy orphan popup after 15 seconds if it never navigated
+                lifecycleScope.launch {
+                    delay(POPUP_CAPTURE_TIMEOUT_MS)
+                    if (handled.compareAndSet(false, true)) {
+                        destroyPopupAsync()
+                    }
+                }
+
                 transport.webView = popupCapture
                 resultMsg.sendToTarget()
                 return true
@@ -288,62 +673,98 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         if (portal == PortalTab.VAHAN) {
-            webView.setDownloadListener { url, userAgent, _, _, _ ->
-                if (url.isNullOrBlank()) return@setDownloadListener
-                if (currentJob?.isActive == true) {
-                    engine.notifyReceiptDownloadDetected(url)
-                } else {
-                    val veh = binding.etReceiptVehicleNo.text?.toString().orEmpty()
-                        .ifBlank { currentPrimaryVehicleNo() }
-                        .ifBlank { "RECEIPT" }
-                    lifecycleScope.launch {
-                        onStatus("Downloading receipt for $veh...", BannerSeverity.RUNNING, true)
-                        storage.downloadAndRenameReceiptPdf(url, userAgent, veh)
-                            .onSuccess { entry ->
-                                onReceiptPdfSaved(entry)
-                                onStatus("Saved: ${entry.publicLocation}", BannerSeverity.SUCCESS, false)
-                            }
-                            .onFailure { ex ->
-                                onStatus("Download failed: ${ex.message}", BannerSeverity.ERROR, false)
-                            }
-                    }
+            webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                if (isFinishing || isDestroyed || url.isNullOrBlank()) return@setDownloadListener
+                val resolved = UrlValidator.resolveAgainst(binding.vahanWebView.url, url)
+                if (::engine.isInitialized &&
+                    engine.tryConsumeReceiptDownload(resolved, mimeType, contentDisposition)
+                ) {
+                    return@setDownloadListener
                 }
+                handleStandaloneReceiptDownload(resolved, userAgent)
             }
         }
     }
 
-    private fun handleDetectedReceiptUrl(popupUrl: String) {
-        if (currentJob?.isActive == true) {
-            engine.notifyReceiptDownloadDetected(popupUrl)
-        } else {
-            val veh = binding.etReceiptVehicleNo.text?.toString().orEmpty()
-                .ifBlank { currentPrimaryVehicleNo() }
-                .ifBlank { "RECEIPT" }
-            val ua = binding.vahanWebView.settings.userAgentString
-            lifecycleScope.launch {
-                onStatus("Capturing receipt PDF for $veh...", BannerSeverity.RUNNING, true)
-                storage.downloadAndRenameReceiptPdf(popupUrl, ua, veh)
-                    .onSuccess { entry ->
-                        onReceiptPdfSaved(entry)
-                        onStatus("Saved: ${entry.publicLocation}", BannerSeverity.SUCCESS, false)
-                    }
-                    .onFailure { ex ->
-                        onStatus("Popup PDF capture failed: ${ex.message}", BannerSeverity.ERROR, false)
-                    }
+    private fun handlePortalLoadError(portal: PortalTab, description: String) {
+        if (::engine.isInitialized) {
+            engine.notifyPageError(portal, description)
+        }
+        if (portal == activePortal) {
+            binding.webProgressBar.visibility = View.GONE
+            binding.tvBrowserStatus.text = "${portal.name} load error: $description (tap Reload)"
+        }
+        if (portal == PortalTab.VAHAN) {
+            binding.tvSessionBadge.text = "Vahan offline / error ($description)"
+            binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_error))
+        }
+    }
+
+    private fun destroyWebView(webView: WebView, removeBridge: Boolean) {
+        runCatching {
+            webView.stopLoading()
+            if (removeBridge) {
+                webView.removeJavascriptInterface(JS_BRIDGE_NAME)
             }
+            webView.webViewClient = WebViewClient()
+            webView.webChromeClient = null
+            webView.setDownloadListener(null)
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+
+    private fun handleDetectedReceiptUrl(
+        popupUrl: String,
+        mimeType: String? = null,
+        contentDisposition: String? = null
+    ) {
+        val resolved = UrlValidator.resolveAgainst(binding.vahanWebView.url, popupUrl)
+        if (::engine.isInitialized &&
+            engine.tryConsumeReceiptDownload(resolved, mimeType, contentDisposition)
+        ) {
+            return
+        }
+        handleStandaloneReceiptDownload(resolved, binding.vahanWebView.settings.userAgentString)
+    }
+
+    private fun handleStandaloneReceiptDownload(resolvedUrl: String, userAgent: String?) {
+        if (!UrlValidator.isTrustedVahanDownloadUrl(resolvedUrl)) {
+            onStatus(
+                "Blocked untrusted receipt download URL.",
+                BannerSeverity.WARNING,
+                isRunning = currentJob?.isActive == true
+            )
+            return
+        }
+        ensureLegacyStoragePermissionIfNeeded()
+        val veh = binding.etReceiptVehicleNo.text?.toString().orEmpty()
+            .ifBlank { currentPrimaryVehicleNo() }
+            .ifBlank { "RECEIPT" }
+        val referer = binding.vahanWebView.url
+        runExclusiveJob {
+            onStatus("Downloading receipt PDF for $veh...", BannerSeverity.RUNNING, true)
+            storage.downloadAndRenameReceiptPdf(resolvedUrl, userAgent, veh, refererUrl = referer)
+                .onSuccess { entry ->
+                    onReceiptPdfSaved(entry)
+                    onStatus("Saved: ${entry.publicLocation}", BannerSeverity.SUCCESS, false)
+                }
+                .onFailure { ex ->
+                    onStatus("Download failed: ${ex.message}", BannerSeverity.ERROR, false)
+                }
         }
     }
 
     private fun updateVahanSessionBadge(url: String) {
-        val expired = VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any {
-            url.contains(it, ignoreCase = true)
-        }
+        val expired = url.isBlank() ||
+            !UrlValidator.isTrustedVahanUrl(url) ||
+            VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any { url.contains(it, ignoreCase = true) }
         when {
             expired -> {
-                binding.tvSessionBadge.text = "CAPTCHA Login Required (tap Open Browser)"
+                binding.tvSessionBadge.text = getString(R.string.session_badge_default)
                 binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_warning))
             }
-            url.contains("/vltdmaker/vahan/user/") -> {
+            url.contains("/vltdmaker/vahan/user/", ignoreCase = true) -> {
                 binding.tvSessionBadge.text = "Vahan Active • Ready for automation"
                 binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_success))
             }
@@ -372,6 +793,16 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
             PortalTab.GPSBULL -> "GPSBull OTA Portal • /ota/send ready"
         }
+    }
+
+    private fun updateBrowserNavButtons() {
+        val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
+        val canBack = wv.canGoBack()
+        val canFwd = wv.canGoForward()
+        binding.btnBrowserBack.isEnabled = canBack
+        binding.btnBrowserBack.alpha = if (canBack) 1f else 0.45f
+        binding.btnBrowserForward.isEnabled = canFwd
+        binding.btnBrowserForward.alpha = if (canFwd) 1f else 0.45f
     }
 
     // ==================== TOOLBAR, BOTTOM NAV & ALERT BANNER ====================
@@ -424,7 +855,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private enum class MainTab { AUTOMATION, BROWSER, SETTINGS }
 
     private fun showMainTab(tab: MainTab) {
-        // Keep Browser tab INVISIBLE (not GONE) so WebViews stay live and measurable for screenshots!
+        // Keep Browser tab INVISIBLE (not GONE) so WebViews stay live and measurable for screenshots
         binding.tabAutomation.visibility = if (tab == MainTab.AUTOMATION) View.VISIBLE else View.GONE
         binding.tabBrowser.visibility = if (tab == MainTab.BROWSER) View.VISIBLE else View.INVISIBLE
         binding.tabSettings.visibility = if (tab == MainTab.SETTINGS) View.VISIBLE else View.GONE
@@ -448,12 +879,19 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         activePortal = tab
         binding.vahanWebView.visibility = if (tab == PortalTab.VAHAN) View.VISIBLE else View.INVISIBLE
         binding.gpsBullWebView.visibility = if (tab == PortalTab.GPSBULL) View.VISIBLE else View.INVISIBLE
-        val activeUrl = if (tab == PortalTab.VAHAN) {
-            binding.vahanWebView.url.orEmpty()
-        } else {
-            binding.gpsBullWebView.url.orEmpty()
+
+        val targetToggleId = if (tab == PortalTab.VAHAN) R.id.btnBrowserVahan else R.id.btnBrowserGpsBull
+        if (binding.toggleBrowserPortal.checkedButtonId != targetToggleId) {
+            binding.toggleBrowserPortal.check(targetToggleId)
         }
-        updateBrowserStatusText(tab, activeUrl)
+
+        val activeWv = if (tab == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
+        val prog = activeWv.progress
+        binding.webProgressBar.progress = prog
+        binding.webProgressBar.visibility = if (prog in 1..99) View.VISIBLE else View.GONE
+
+        updateBrowserStatusText(tab, activeWv.url.orEmpty())
+        updateBrowserNavButtons()
     }
 
     private fun showPersistentAlert(title: String, body: String, isError: Boolean = true) {
@@ -465,30 +903,49 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.btnDismissAlert.setTextColor(strokeColor)
         binding.tvPersistentAlertTitle.text = title
         binding.tvPersistentAlertBody.text = body
+        binding.tvPersistentAlertBody.scrollTo(0, 0)
         binding.persistentAlertBanner.visibility = View.VISIBLE
     }
 
     // ==================== PORTAL SESSION CARD ====================
 
     private fun setupSessionCard() {
-        binding.btnOpenLoginBrowser.setOnClickListener { openBrowserPortal(activePortal) }
+        // Always open Vahan when user taps the login/Open Browser shortcut
+        binding.btnOpenLoginBrowser.setOnClickListener { openBrowserPortal(PortalTab.VAHAN) }
         binding.btnQuickVahan.setOnClickListener { openBrowserPortal(PortalTab.VAHAN) }
         binding.btnQuickGpsBull.setOnClickListener { openBrowserPortal(PortalTab.GPSBULL) }
 
         binding.btnVerifySession.setOnClickListener {
             val url = binding.vahanWebView.url.orEmpty()
             updateVahanSessionBadge(url)
+            val expired = url.isBlank() ||
+                !UrlValidator.isTrustedVahanUrl(url) ||
+                VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any { url.contains(it, ignoreCase = true) }
+            if (expired) {
+                onStatus(
+                    "Vahan login required — tap Open Browser to sign in & solve CAPTCHA.",
+                    BannerSeverity.WARNING,
+                    isRunning = currentJob?.isActive == true
+                )
+                return@setOnClickListener
+            }
             lifecycleScope.launch {
-                engine.triggerVahanKeepAlive()
-                Toast.makeText(this@MainActivity, "Checking Vahan session...", Toast.LENGTH_SHORT).show()
+                val triggered = engine.triggerVahanKeepAlive(
+                    isAutomationBusy = currentJob?.isActive == true,
+                    force = true
+                )
+                runUiIfAlive {
+                    if (triggered) {
+                        lastKeepAliveMs = System.currentTimeMillis()
+                        Toast.makeText(this@MainActivity, "Checking Vahan session...", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Automation is running — session active.", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
 
-        binding.btnStopAutomation.setOnClickListener {
-            currentJob?.cancel()
-            currentJob = null
-            onStatus("Automation stopped by user.", BannerSeverity.WARNING, isRunning = false)
-        }
+        binding.btnStopAutomation.setOnClickListener { stopRunningAutomation() }
 
         binding.switchAutoOpenBrowser.isChecked = prefs.autoCollapsePanel
         binding.switchAutoOpenBrowser.setOnCheckedChangeListener { _, isChecked ->
@@ -496,39 +953,66 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    private fun stopRunningAutomation() {
+        currentJob?.cancel()
+        currentJob = null
+        onStatus("Automation stopped by user.", BannerSeverity.WARNING, isRunning = false)
+    }
+
+    private fun setRunningButtonsVisible(visible: Boolean) {
+        val vis = if (visible) View.VISIBLE else View.GONE
+        binding.btnStopAutomation.visibility = vis
+        binding.btnBrowserStop.visibility = vis
+    }
+
     // ==================== SECTION 1: ADD NEW VLTD ====================
 
     private fun setupAddVltdSection() {
-        // State dropdown (Default: Gujarat)
-        val stateAdapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_dropdown_item_1line,
-            VahanConstants.INDIAN_STATES
-        )
+        val stateAdapter = SubstringSelectAdapter(this, VahanConstants.INDIAN_STATES) { selectedStateLabel }
+        binding.actvState.threshold = 1
         binding.actvState.setAdapter(stateAdapter)
-        binding.actvState.setText(VahanConstants.DEFAULT_VAHAN_STATE_LABEL, false)
+        withProgrammaticUpdate {
+            binding.actvState.setText(VahanConstants.DEFAULT_VAHAN_STATE_LABEL, false)
+        }
+        binding.actvState.setOnClickListener {
+            binding.actvState.post { if (!isFinishing && !isDestroyed) binding.actvState.showDropDown() }
+        }
+        binding.actvState.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                binding.actvState.post { if (!isFinishing && !isDestroyed) binding.actvState.showDropDown() }
+            }
+        }
         binding.actvState.setOnItemClickListener { _, _, position, _ ->
             val opt = stateAdapter.getItem(position) ?: return@setOnItemClickListener
             selectedStateCode = opt.code
-            if (opt.code == "GJ") {
-                setupGujaratRtoAdapter()
-            } else {
-                selectedRtoCode = ""
-                binding.actvRto.setText("", false)
-                binding.actvRto.setAdapter(
-                    ArrayAdapter(
-                        this,
-                        android.R.layout.simple_dropdown_item_1line,
-                        listOf(SelectOption("", "-- Select RTO on Vahan page --"))
-                    )
-                )
+            selectedStateLabel = opt.label
+            withProgrammaticUpdate {
+                binding.actvState.setText(opt.label, false)
             }
+            bindRtoAdapterForState(opt.code, resetSelection = true)
             updateParsedPreview()
         }
+        binding.actvState.addTextChangedListener(simpleAfterTextChanged { raw ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            val trimmed = raw.trim()
+            if (trimmed.equals(selectedStateLabel, ignoreCase = true)) return@simpleAfterTextChanged
+            val exact = VahanConstants.INDIAN_STATES.firstOrNull {
+                it.label.equals(trimmed, ignoreCase = true) || it.code.equals(trimmed, ignoreCase = true)
+            }
+            if (exact != null) {
+                selectedStateCode = exact.code
+                selectedStateLabel = exact.label
+                bindRtoAdapterForState(exact.code, resetSelection = true)
+            } else {
+                selectedStateCode = ""
+                selectedStateLabel = ""
+            }
+            updateParsedPreview()
+        })
 
-        setupGujaratRtoAdapter()
+        bindRtoAdapterForState(selectedStateCode, resetSelection = false)
 
-        // WhatsApp Ask Bot shortcut (matches CGM's GPSBull AI +91 8796164767 flow!)
+        // WhatsApp Ask Bot shortcut
         binding.btnFetchGpsBull.setOnClickListener { launchGpsBullBotLookup() }
 
         binding.btnPasteDetails.setOnClickListener {
@@ -537,43 +1021,79 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             if (clip.isBlank()) {
                 Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             } else {
-                binding.etRawDetails.setText(clip)
-                parseAndBindWhatsAppText(clip)
+                withProgrammaticUpdate {
+                    binding.etRawDetails.setText(clip)
+                }
+                parseAndBindWhatsAppText(clip, isExplicitPaste = true)
             }
         }
 
         binding.btnClearDetails.setOnClickListener {
-            binding.etRawDetails.setText("")
-            binding.etVahanSerial.setText("")
-            binding.etLookupImei.setText("")
+            lastKnownVahanSerial = ""
+            withProgrammaticUpdate {
+                binding.etRawDetails.setText("")
+                binding.etVahanSerial.setText("")
+                binding.etLookupImei.setText("")
+                binding.etActImei.setText("")
+                binding.etActvCode.setText("")
+            }
             updateParsedPreview()
         }
 
-        binding.etRawDetails.addTextChangedListener(simpleAfterTextChanged { text ->
-            if (text.isNotBlank()) parseAndBindWhatsAppText(text) else updateParsedPreview()
+        binding.etLookupImei.addTextChangedListener(simpleAfterTextChanged { txt ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            val clean = txt.trim()
+            if (clean.length == 15 && binding.etActImei.text.isNullOrBlank()) {
+                withProgrammaticUpdate {
+                    binding.etActImei.setText(clean)
+                }
+            }
         })
 
-        binding.etVahanSerial.addTextChangedListener(simpleAfterTextChanged { updateParsedPreview() })
+        binding.etRawDetails.addTextChangedListener(simpleAfterTextChanged { text ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            if (text.isNotBlank()) {
+                parseAndBindWhatsAppText(text, isExplicitPaste = false)
+            } else {
+                updateParsedPreview()
+            }
+        })
+
+        binding.etVahanSerial.addTextChangedListener(simpleAfterTextChanged { txt ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            val cleaned = txt.trim().uppercase()
+            if (cleaned.isNotBlank() && lastKnownVahanSerial.isNotBlank() && cleaned != lastKnownVahanSerial) {
+                withProgrammaticUpdate {
+                    binding.etActvCode.setText("")
+                }
+            }
+            lastKnownVahanSerial = cleaned
+            updateParsedPreview()
+        })
 
         binding.btnVehiclePaste.setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-                .trim().uppercase()
-            if (clip.isBlank()) {
+            val cleaned = clip.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+            if (cleaned.isBlank()) {
                 Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             if (binding.btnNewVehicle.isChecked) {
-                binding.etChassisNo.setText(clip)
+                binding.etChassisNo.setText(cleaned.take(30))
             } else {
-                binding.etOldRegNo.setText(clip.take(10))
+                binding.etOldRegNo.setText(cleaned.take(15))
             }
         }
 
         binding.btnVehicleClear.setOnClickListener {
-            binding.etOldRegNo.setText("")
-            binding.etChassisNo.setText("")
-            binding.etEngineLast5.setText("")
+            withProgrammaticUpdate {
+                binding.etOldRegNo.setText("")
+                binding.etChassisNo.setText("")
+                binding.etEngineLast5.setText("")
+                binding.etActVehicleNo.setText("")
+                binding.etReceiptVehicleNo.setText("")
+            }
             updateParsedPreview()
         }
 
@@ -586,18 +1106,23 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         binding.etOldRegNo.addTextChangedListener(simpleAfterTextChanged { txt ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
             if (binding.btnOldVehicle.isChecked && txt.isNotBlank()) {
-                syncVehicleNoAcrossTabs(txt.trim().uppercase())
+                syncVehicleNoAcrossTabs(txt.trim().uppercase().replace(Regex("[^A-Z0-9]"), ""))
             }
             updateParsedPreview()
         })
         binding.etChassisNo.addTextChangedListener(simpleAfterTextChanged { txt ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
             if (binding.btnNewVehicle.isChecked && txt.isNotBlank()) {
-                syncVehicleNoAcrossTabs(txt.trim().uppercase())
+                syncVehicleNoAcrossTabs(txt.trim().uppercase().replace(Regex("[^A-Z0-9]"), ""))
             }
             updateParsedPreview()
         })
-        binding.etEngineLast5.addTextChangedListener(simpleAfterTextChanged { updateParsedPreview() })
+        binding.etEngineLast5.addTextChangedListener(simpleAfterTextChanged {
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            updateParsedPreview()
+        })
 
         binding.btnRunAddVltd.setOnClickListener {
             val serial = binding.etVahanSerial.text?.toString().orEmpty().trim().uppercase()
@@ -606,28 +1131,61 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 return@setOnClickListener
             }
             val isNew = binding.btnNewVehicle.isChecked
+            val effectiveState = selectedStateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
             val input = AddVltdInput(
                 vahanSerial = serial,
                 regType = if (isNew) RegistrationType.NEW_VEHICLE else RegistrationType.OLD_VEHICLE,
                 oldRegNo = binding.etOldRegNo.text?.toString().orEmpty().trim().uppercase(),
                 chassisNo = binding.etChassisNo.text?.toString().orEmpty().trim().uppercase(),
                 engineLast5 = binding.etEngineLast5.text?.toString().orEmpty().trim().uppercase(),
-                stateCode = selectedStateCode,
-                rtoCode = selectedRtoCode
+                stateCode = effectiveState,
+                rtoCode = if (effectiveState == "GJ") selectedRtoCode else ""
             )
+            ensureLegacyStoragePermissionIfNeeded()
             saveDraftInputs()
             runExclusiveJob { engine.runAddNewVltd(input) }
         }
 
         binding.btnCaptureScreenshot.setOnClickListener {
-            val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
-            val tag = binding.etVahanSerial.text?.toString().orEmpty()
-                .ifBlank { currentPrimaryVehicleNo() }
-                .ifBlank { "MANUAL" }
-            lifecycleScope.launch {
-                val entry = storage.captureWebViewErrorScreenshot(wv, tag)
-                Toast.makeText(this@MainActivity, "Saved: ${entry.publicLocation}", Toast.LENGTH_LONG).show()
-                onStatus("Screenshot saved: ${entry.publicLocation}", BannerSeverity.SUCCESS, false)
+            capturePortalScreenshot(PortalTab.VAHAN)
+        }
+    }
+
+    private fun capturePortalScreenshot(portal: PortalTab) {
+        ensureLegacyStoragePermissionIfNeeded()
+        val wv = if (portal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
+        val tag = binding.etVahanSerial.text?.toString().orEmpty()
+            .ifBlank { currentPrimaryVehicleNo() }
+            .ifBlank { portal.name }
+        lifecycleScope.launch {
+            val result = try {
+                Result.success(
+                    storage.captureWebViewErrorScreenshot(
+                        webView = wv,
+                        tag = tag,
+                        window = onRequestScreenshotWindow()
+                    )
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            runUiIfAlive {
+                result.onSuccess { entry ->
+                    Toast.makeText(this@MainActivity, "Saved: ${entry.publicLocation}", Toast.LENGTH_LONG).show()
+                    onStatus(
+                        "Screenshot saved (${portal.name}): ${entry.publicLocation}",
+                        BannerSeverity.SUCCESS,
+                        isRunning = currentJob?.isActive == true
+                    )
+                }.onFailure { ex ->
+                    onStatus(
+                        "Screenshot failed: ${ex.message ?: ex.javaClass.simpleName}",
+                        BannerSeverity.ERROR,
+                        isRunning = currentJob?.isActive == true
+                    )
+                }
             }
         }
     }
@@ -644,56 +1202,130 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             binding.etLookupImei.error = err.message ?: "Invalid IMEI"
             return
         }
+        if (!UrlValidator.isSafeExternalHttpsUrl(url)) {
+            Toast.makeText(this, "Blocked unsafe WhatsApp lookup URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+        saveDraftInputs()
         Toast.makeText(this, "Copy the GPSBull AI reply and tap Paste here.", Toast.LENGTH_LONG).show()
-        val uri = Uri.parse(url)
+        val uri = url.toUri()
         val openedBiz = runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(GpsBullBotHelper.WHATSAPP_BUSINESS_PACKAGE))
+            startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    setPackage(GpsBullBotHelper.WHATSAPP_BUSINESS_PACKAGE)
+                }
+            )
         }.isSuccess
         if (openedBiz) return
         val openedStd = runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(GpsBullBotHelper.WHATSAPP_STANDARD_PACKAGE))
+            startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    setPackage(GpsBullBotHelper.WHATSAPP_STANDARD_PACKAGE)
+                }
+            )
         }.isSuccess
         if (openedStd) return
         openExternalUrl(url)
     }
 
-    private fun setupGujaratRtoAdapter() {
-        val rtoAdapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_dropdown_item_1line,
+    private fun bindRtoAdapterForState(stateCode: String, resetSelection: Boolean) {
+        val items = if (stateCode == "GJ") {
             VahanConstants.GUJARAT_RTOS
-        )
+        } else {
+            listOf(SelectOption("", "-- Select RTO on Vahan page --"))
+        }
+        if (resetSelection) {
+            selectedRtoCode = ""
+            selectedRtoLabel = ""
+            withProgrammaticUpdate {
+                binding.actvRto.setText("", false)
+            }
+        }
+        val rtoAdapter = SubstringSelectAdapter(this, items) { selectedRtoLabel }
+        binding.actvRto.threshold = 1
         binding.actvRto.setAdapter(rtoAdapter)
+        binding.actvRto.setOnClickListener {
+            binding.actvRto.post { if (!isFinishing && !isDestroyed) binding.actvRto.showDropDown() }
+        }
+        binding.actvRto.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                binding.actvRto.post { if (!isFinishing && !isDestroyed) binding.actvRto.showDropDown() }
+            }
+        }
         binding.actvRto.setOnItemClickListener { _, _, position, _ ->
             val opt = rtoAdapter.getItem(position) ?: return@setOnItemClickListener
             selectedRtoCode = opt.code
+            selectedRtoLabel = if (opt.code.isNotBlank()) opt.label else ""
+            withProgrammaticUpdate {
+                binding.actvRto.setText(if (opt.code.isNotBlank()) opt.label else "", false)
+            }
             updateParsedPreview()
         }
+        if (binding.actvRto.getTag(R.id.actvRto) == null) {
+            binding.actvRto.setTag(R.id.actvRto, true)
+            binding.actvRto.addTextChangedListener(simpleAfterTextChanged { raw ->
+                if (isProgrammaticUpdate) return@simpleAfterTextChanged
+                val trimmed = raw.trim()
+                if (trimmed.equals(selectedRtoLabel, ignoreCase = true)) return@simpleAfterTextChanged
+                val exact = if (selectedStateCode == "GJ") {
+                    VahanConstants.GUJARAT_RTOS.firstOrNull {
+                        it.code.isNotBlank() && it.label.equals(trimmed, ignoreCase = true)
+                    }
+                } else {
+                    null
+                }
+                if (exact != null) {
+                    selectedRtoCode = exact.code
+                    selectedRtoLabel = exact.label
+                } else {
+                    selectedRtoCode = ""
+                    selectedRtoLabel = ""
+                }
+                updateParsedPreview()
+            })
+        }
     }
 
-    private fun parseAndBindWhatsAppText(raw: String) {
+    private fun parseAndBindWhatsAppText(raw: String, isExplicitPaste: Boolean) {
         val parsed = WhatsAppDetailsParser.parseDeviceMessage(raw)
-        if (parsed.vahanSerial.isNotBlank()) {
-            val current = binding.etVahanSerial.text?.toString().orEmpty()
-            if (current != parsed.vahanSerial) {
+        val prevSerial = binding.etVahanSerial.text?.toString().orEmpty().trim().uppercase()
+        val prevImei = binding.etActImei.text?.toString().orEmpty().trim()
+        val serialChanged = parsed.vahanSerial.isNotBlank() && parsed.vahanSerial != prevSerial
+        val imeiChanged = parsed.imei.isNotBlank() && parsed.imei.take(15) != prevImei
+
+        withProgrammaticUpdate {
+            if (parsed.vahanSerial.isNotBlank() && prevSerial != parsed.vahanSerial) {
                 binding.etVahanSerial.setText(parsed.vahanSerial)
+                lastKnownVahanSerial = parsed.vahanSerial
+            }
+            if (parsed.imei.isNotBlank()) {
+                if (isExplicitPaste || serialChanged || imeiChanged || prevImei.isBlank()) {
+                    binding.etActImei.setText(parsed.imei.take(15))
+                    binding.etLookupImei.setText(parsed.imei)
+                }
+            }
+            if (serialChanged || imeiChanged) {
+                binding.etActvCode.setText("")
             }
         }
-        if (parsed.imei.isNotBlank() && binding.etActImei.text.isNullOrBlank()) {
-            binding.etActImei.setText(parsed.imei)
-        }
-        if (parsed.imei.isNotBlank() && binding.etLookupImei.text.isNullOrBlank()) {
-            binding.etLookupImei.setText(parsed.imei)
-        }
-        updateParsedPreview()
+        updateParsedPreview(parsed)
     }
 
-    private fun updateParsedPreview() {
-        val parsed = WhatsAppDetailsParser.parseDeviceMessage(binding.etRawDetails.text?.toString().orEmpty())
+    private fun updateParsedPreview(preParsed: ParsedDeviceDetails? = null) {
+        val parsed = preParsed
+            ?: WhatsAppDetailsParser.parseDeviceMessage(binding.etRawDetails.text?.toString().orEmpty())
         val serial = binding.etVahanSerial.text?.toString().orEmpty().trim().uppercase()
         val isNew = binding.btnNewVehicle.isChecked
-        val rtoLabel = VahanConstants.GUJARAT_RTOS
-            .firstOrNull { it.code == selectedRtoCode && it.code.isNotBlank() }?.label ?: "(select RTO)"
+        val effectiveState = selectedStateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
+        val stateDisplay = VahanConstants.findStateLabel(effectiveState).ifBlank { effectiveState }
+        val rtoLabel = if (effectiveState == "GJ") {
+            VahanConstants.GUJARAT_RTOS
+                .firstOrNull { it.code == selectedRtoCode && it.code.isNotBlank() }?.label ?: "(select RTO)"
+        } else {
+            "(select on Vahan page)"
+        }
 
         val lines = mutableListOf(
             "Maker    : ${VahanConstants.MAKER_TRIPPLE7BULL_LABEL}",
@@ -707,7 +1339,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             val ch = binding.etChassisNo.text?.toString().orEmpty().trim().uppercase()
             val eng = binding.etEngineLast5.text?.toString().orEmpty().trim().uppercase()
             lines.add("Vehicle  : New | Chassis: ${ch.ifBlank { "-" }} | Eng5: ${eng.ifBlank { "-" }}")
-            lines.add("State/RTO: $selectedStateCode / $rtoLabel")
+            lines.add("State/RTO: $stateDisplay / $rtoLabel")
         } else {
             val reg = binding.etOldRegNo.text?.toString().orEmpty().trim().uppercase()
             lines.add("Vehicle  : Old | Reg: ${reg.ifBlank { "(enter Reg No)" }}")
@@ -718,6 +1350,16 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     // ==================== SECTION 2: VLTD ACTIVATION & OTA ====================
 
     private fun setupActivationSection() {
+        binding.etActVehicleNo.addTextChangedListener(simpleAfterTextChanged { txt ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            val cleaned = txt.trim().uppercase()
+            if (cleaned.isNotBlank() && binding.etReceiptVehicleNo.text?.toString()?.trim().orEmpty() != cleaned) {
+                withProgrammaticUpdate {
+                    binding.etReceiptVehicleNo.setText(cleaned)
+                }
+            }
+        })
+
         binding.btnCheckStatus.setOnClickListener {
             val veh = binding.etActVehicleNo.text?.toString().orEmpty().trim().uppercase()
             if (veh.isBlank()) {
@@ -764,6 +1406,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
     private fun setupReceiptSection() {
         binding.btnPickPdf.setOnClickListener {
+            ensureLegacyStoragePermissionIfNeeded()
             pickPdfLauncher.launch(arrayOf("application/pdf"))
         }
 
@@ -775,6 +1418,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 onStatus("Enter Vehicle Reg / Chassis No first.", BannerSeverity.WARNING, false)
                 return@setOnClickListener
             }
+            ensureLegacyStoragePermissionIfNeeded()
             saveDraftInputs()
             runExclusiveJob { engine.downloadAndRenameFitmentReceipt(veh) }
         }
@@ -786,12 +1430,19 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 onStatus("Enter Vehicle Reg / Chassis No first.", BannerSeverity.WARNING, false)
                 return@setOnClickListener
             }
-            if (pdf == null || !pdf.exists()) {
+            if (pdf == null) {
                 onStatus("Download Fitment Receipt or tap Pick PDF first.", BannerSeverity.WARNING, false)
                 return@setOnClickListener
             }
             saveDraftInputs()
-            runExclusiveJob { engine.uploadFitmentLetter(veh, pdf) }
+            runExclusiveJob {
+                val valid = withContext(Dispatchers.IO) { storage.isValidReceiptFile(pdf) }
+                if (!valid) {
+                    onStatus("Download Fitment Receipt or tap Pick PDF first.", BannerSeverity.WARNING, false)
+                    return@runExclusiveJob
+                }
+                engine.uploadFitmentLetter(veh, pdf)
+            }
         }
 
         binding.btnFullReceiptAndUpload.setOnClickListener {
@@ -800,6 +1451,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 onStatus("Enter Vehicle Reg / Chassis No first.", BannerSeverity.WARNING, false)
                 return@setOnClickListener
             }
+            ensureLegacyStoragePermissionIfNeeded()
             saveDraftInputs()
             runExclusiveJob { engine.runFullReceiptAndUpload(veh) }
         }
@@ -808,13 +1460,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     // ==================== TAB 2: BUILT-IN BROWSER CONTROLS ====================
 
     private fun setupBrowserControls() {
+        binding.btnBrowserStop.setOnClickListener { stopRunningAutomation() }
+
         binding.btnBrowserBack.setOnClickListener {
             val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
             if (wv.canGoBack()) wv.goBack()
+            updateBrowserNavButtons()
         }
         binding.btnBrowserForward.setOnClickListener {
             val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
             if (wv.canGoForward()) wv.goForward()
+            updateBrowserNavButtons()
         }
         binding.btnBrowserHome.setOnClickListener {
             if (activePortal == PortalTab.VAHAN) {
@@ -827,23 +1483,45 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
             wv.reload()
         }
+        binding.btnBrowserShot.setOnClickListener {
+            capturePortalScreenshot(activePortal)
+        }
         binding.btnBackToAutomation.setOnClickListener { showMainTab(MainTab.AUTOMATION) }
-        binding.btnBrowserVahan.setOnClickListener { switchPortalInternal(PortalTab.VAHAN) }
-        binding.btnBrowserGpsBull.setOnClickListener { switchPortalInternal(PortalTab.GPSBULL) }
+
+        binding.toggleBrowserPortal.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val target = if (checkedId == R.id.btnBrowserGpsBull) PortalTab.GPSBULL else PortalTab.VAHAN
+            if (activePortal != target) {
+                switchPortalInternal(target)
+            }
+        }
+        updateBrowserNavButtons()
     }
 
     // ==================== TAB 3: SETTINGS, UPDATES & ACTIVITY LOG ====================
 
     private fun setupSettingsTab() {
         binding.tvAppVersion.text = "App Updates (v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE})"
-        binding.etGithubToken.setText(prefs.githubUpdateToken)
+
+        // Never pre-populate stored secret tokens/passwords into EditTexts
+        binding.etGithubToken.setText("")
+        updateGithubTokenUi()
+
+        binding.btnClearGithubToken.setOnClickListener {
+            prefs.clearGithubToken()
+            binding.etGithubToken.setText("")
+            updateGithubTokenUi()
+            logActivity("Cleared stored GitHub update token.")
+            Toast.makeText(this, "GitHub token cleared", Toast.LENGTH_SHORT).show()
+        }
+
         binding.switchAutoCheckUpdates.isChecked = prefs.autoCheckUpdates
         binding.switchAutoCheckUpdates.setOnCheckedChangeListener { _, isChecked ->
             prefs.autoCheckUpdates = isChecked
         }
 
         binding.btnCheckUpdates.setOnClickListener {
-            prefs.githubUpdateToken = binding.etGithubToken.text?.toString().orEmpty()
+            persistEnteredGithubTokenIfProvided()
             checkForAppUpdates(manual = true)
         }
         binding.btnOpenReleases.setOnClickListener {
@@ -851,15 +1529,37 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         binding.etGpsBullUser.setText(prefs.gpsBullUsername)
-        binding.etGpsBullPass.setText(prefs.gpsBullPassword)
+        binding.etGpsBullPass.setText("")
         updateGpsBullLoginStatus()
 
         binding.btnSaveGpsBullLogin.setOnClickListener {
-            prefs.gpsBullUsername = binding.etGpsBullUser.text?.toString().orEmpty()
-            prefs.gpsBullPassword = binding.etGpsBullPass.text?.toString().orEmpty()
+            val user = binding.etGpsBullUser.text?.toString().orEmpty().trim()
+            val enteredPass = binding.etGpsBullPass.text?.toString().orEmpty()
+            if (user.isBlank()) {
+                Toast.makeText(this, "Enter GPSBull username first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (enteredPass.isBlank() && prefs.gpsBullPassword.isBlank()) {
+                Toast.makeText(this, "Enter GPSBull password first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            prefs.gpsBullUsername = user
+            if (enteredPass.isNotBlank()) {
+                prefs.gpsBullPassword = enteredPass
+                binding.etGpsBullPass.setText("")
+            }
             updateGpsBullLoginStatus()
             logActivity("Saved GPSBull OTA credentials (encrypted).")
             Toast.makeText(this, "GPSBull login saved securely", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnClearGpsBullLogin.setOnClickListener {
+            prefs.clearGpsBullLogin()
+            binding.etGpsBullUser.setText("")
+            binding.etGpsBullPass.setText("")
+            updateGpsBullLoginStatus()
+            logActivity("Cleared stored GPSBull login.")
+            Toast.makeText(this, "GPSBull login cleared", Toast.LENGTH_SHORT).show()
         }
 
         binding.etOtaState.setText(prefs.otaState)
@@ -870,12 +1570,22 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             prefs.otaState = binding.etOtaState.text?.toString().orEmpty()
             prefs.pollIntervalSeconds = binding.etPollSeconds.text?.toString()?.toIntOrNull() ?: 5
             prefs.keepAliveEnabled = binding.switchKeepAlive.isChecked
-            prefs.githubUpdateToken = binding.etGithubToken.text?.toString().orEmpty()
+            persistEnteredGithubTokenIfProvided()
+
+            // Reflect clamped/defaulted values back into EditTexts
+            binding.etOtaState.setText(prefs.otaState)
+            binding.etPollSeconds.setText(prefs.pollIntervalSeconds.toString())
+
             logActivity("Updated workflow settings (OTA State=${prefs.otaState}, Poll=${prefs.pollIntervalSeconds}s).")
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnOpenSavedFiles.setOnClickListener { showSavedFilesDialog() }
+
+        binding.btnClearDrafts.setOnClickListener {
+            clearAllFormDrafts()
+            Toast.makeText(this, "All saved form drafts cleared", Toast.LENGTH_SHORT).show()
+        }
 
         binding.btnClearLogs.setOnClickListener {
             prefs.clearAuditLogs()
@@ -883,10 +1593,41 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    private fun persistEnteredGithubTokenIfProvided() {
+        val entered = binding.etGithubToken.text?.toString()?.trim().orEmpty()
+        if (entered.isNotBlank()) {
+            prefs.githubUpdateToken = entered
+            binding.etGithubToken.setText("")
+            updateGithubTokenUi()
+        }
+    }
+
+    private fun updateGithubTokenUi() {
+        val hasToken = prefs.hasGithubToken()
+        findTextInputLayout(binding.etGithubToken)?.hint = if (hasToken) {
+            "GitHub Token saved (enter new value to replace)"
+        } else {
+            getString(R.string.hint_github_token)
+        }
+        binding.btnClearGithubToken.isEnabled = hasToken
+        binding.btnClearGithubToken.alpha = if (hasToken) 1f else 0.45f
+    }
+
     private fun updateGpsBullLoginStatus() {
-        val saved = prefs.gpsBullUsername.isNotBlank() && prefs.gpsBullPassword.isNotBlank()
+        val saved = prefs.hasGpsBullLogin()
+        findTextInputLayout(binding.etGpsBullPass)?.hint = if (prefs.gpsBullPassword.isNotBlank()) {
+            "Password saved (enter new value to replace)"
+        } else {
+            getString(R.string.hint_gpsbull_pass)
+        }
+        binding.btnClearGpsBullLogin.isEnabled = saved || prefs.gpsBullUsername.isNotBlank()
+        binding.btnClearGpsBullLogin.alpha = if (binding.btnClearGpsBullLogin.isEnabled) 1f else 0.45f
         binding.tvGpsBullLoginStatus.text = if (saved) {
-            "Saved for user: ${prefs.gpsBullUsername} (encrypted on device)"
+            if (prefs.isSecureStorageAvailable) {
+                "Saved for user: ${prefs.gpsBullUsername} (encrypted on device)"
+            } else {
+                "Saved for user: ${prefs.gpsBullUsername} (session memory only)"
+            }
         } else {
             "Not saved yet (optional — GPSBull JWT persists after first login)."
         }
@@ -895,36 +1636,96 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         )
     }
 
+    private fun clearAllFormDrafts() {
+        prefs.clearAllDrafts()
+        uiDraftPrefs.edit().clear().apply()
+        selectedPdfFile = null
+        lastKnownVahanSerial = ""
+        selectedStateCode = VahanConstants.DEFAULT_VAHAN_STATE_CODE
+        selectedStateLabel = VahanConstants.DEFAULT_VAHAN_STATE_LABEL
+        selectedRtoCode = ""
+        selectedRtoLabel = ""
+        withProgrammaticUpdate {
+            binding.etRawDetails.setText("")
+            binding.etVahanSerial.setText("")
+            binding.etLookupImei.setText("")
+            binding.etOldRegNo.setText("")
+            binding.etChassisNo.setText("")
+            binding.etEngineLast5.setText("")
+            binding.regTypeToggleGroup.check(R.id.btnOldVehicle)
+            binding.actvState.setText(VahanConstants.DEFAULT_VAHAN_STATE_LABEL, false)
+            bindRtoAdapterForState(selectedStateCode, resetSelection = true)
+            binding.etActVehicleNo.setText("")
+            binding.etReceiptVehicleNo.setText("")
+            binding.etActImei.setText("")
+            binding.etActvCode.setText("")
+            binding.etCustomerName.setText("")
+            binding.etCustomerMobile.setText("")
+            binding.tvSelectedPdf.text = getString(R.string.selected_pdf_default)
+        }
+        updateParsedPreview()
+        logActivity("Cleared all saved form drafts.")
+    }
+
+    private fun findTextInputLayout(view: View): TextInputLayout? {
+        var parent = view.parent
+        var depth = 0
+        while (parent != null && depth < 4) {
+            if (parent is TextInputLayout) return parent
+            parent = parent.parent
+            depth++
+        }
+        return null
+    }
+
     private fun logActivity(message: String) {
         val time = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
         prefs.appendAuditLog("[$time] $message")
-        runOnUiThread { renderAuditLogs() }
+        runUiIfAlive { renderAuditLogs() }
     }
 
     private fun renderAuditLogs() {
         val logs = prefs.getAuditLogs()
-        binding.tvAuditLogs.text = logs.ifBlank { "No entries yet." }
+        binding.tvAuditLogs.text = logs.ifBlank { getString(R.string.audit_logs_empty) }
     }
 
-    // ==================== CGM-STYLE UPDATE CHECKER & CUSTOM DIALOG ====================
+    // ==================== SINGLE-FLIGHT CANCELLABLE UPDATE CHECKER ====================
 
     private fun checkForAppUpdates(manual: Boolean) {
-        val token = binding.etGithubToken.text?.toString()?.trim()
-            ?.also { prefs.githubUpdateToken = it }
-            ?: prefs.githubUpdateToken
+        if (updateCheckJob?.isActive == true) {
+            if (manual) {
+                Toast.makeText(this, "Already checking for updates...", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        persistEnteredGithubTokenIfProvided()
+        val token = prefs.githubUpdateToken
 
         binding.btnCheckUpdates.isEnabled = false
         binding.tvUpdateStatus.text = "Checking GitHub (${AppUpdateChecker.GITHUB_OWNER}/${AppUpdateChecker.GITHUB_REPO})..."
         binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this, R.color.vltd_muted))
 
-        lifecycleScope.launch {
-            val result = AppUpdateChecker.checkForUpdate(
-                currentVersionName = BuildConfig.VERSION_NAME,
-                currentVersionCode = BuildConfig.VERSION_CODE,
-                githubToken = token
-            )
-            binding.btnCheckUpdates.isEnabled = true
+        if (manual && binding.tabSettings.visibility != View.VISIBLE) {
+            Toast.makeText(this, "Checking GitHub for updates...", Toast.LENGTH_SHORT).show()
+            binding.tvLastStatus.text = "Checking GitHub for app updates..."
+        }
+
+        updateCheckJob = lifecycleScope.launch {
+            val result = try {
+                AppUpdateChecker.checkForUpdate(
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    githubToken = token
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                UpdateCheckResult.Error(ex.message ?: "Update check failed")
+            }
+
             if (isFinishing || isDestroyed) return@launch
+            binding.btnCheckUpdates.isEnabled = true
 
             when (result) {
                 is UpdateCheckResult.UpdateAvailable -> {
@@ -937,21 +1738,22 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     binding.tvUpdateStatus.text = "You are on the latest version (v${result.currentVersion})."
                     binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vltd_success))
                     if (manual) {
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        val dlg = MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle("Up to Date")
                             .setMessage("You already have the latest version (v${result.currentVersion}).")
                             .setPositiveButton("OK", null)
                             .setNeutralButton("GitHub Releases") { _, _ ->
                                 openExternalUrl(AppUpdateChecker.RELEASES_HTML_URL)
                             }
-                            .show()
+                            .create()
+                        trackAndShowDialog(dlg)
                     }
                 }
                 is UpdateCheckResult.PrivateRepoAuthRequired -> {
                     binding.tvUpdateStatus.text = "Private repo — add a GitHub token in Settings or open Releases."
                     binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vltd_warning))
                     if (manual) {
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        val dlg = MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle("Private Repository")
                             .setMessage(
                                 "Repo (${AppUpdateChecker.GITHUB_OWNER}/${AppUpdateChecker.GITHUB_REPO}) is currently private.\n\n" +
@@ -962,14 +1764,15 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                             .setPositiveButton("Open Settings") { _, _ -> showMainTab(MainTab.SETTINGS) }
                             .setNeutralButton("GitHub Releases") { _, _ -> openExternalUrl(result.repoUrl) }
                             .setNegativeButton("Close", null)
-                            .show()
+                            .create()
+                        trackAndShowDialog(dlg)
                     }
                 }
                 is UpdateCheckResult.Error -> {
                     binding.tvUpdateStatus.text = result.message
                     binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vltd_error))
                     if (manual) {
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        val dlg = MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle("Update Check Failed")
                             .setMessage(result.message)
                             .setPositiveButton("Retry") { _, _ -> checkForAppUpdates(manual = true) }
@@ -977,7 +1780,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                                 openExternalUrl(AppUpdateChecker.RELEASES_HTML_URL)
                             }
                             .setNegativeButton("Close", null)
-                            .show()
+                            .create()
+                        trackAndShowDialog(dlg)
                     }
                 }
             }
@@ -985,8 +1789,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun showUpdateAvailableDialog(info: AppUpdateInfo, token: String) {
+        if (isFinishing || isDestroyed) return
+
         val dlgBinding = DialogUpdateAvailableBinding.inflate(LayoutInflater.from(this))
-        dlgBinding.tvUpdateDialogTitle.text = "New Update Available"
+        dlgBinding.tvUpdateDialogTitle.text = getString(R.string.dialog_update_title)
         dlgBinding.tvUpdateDialogVersions.text =
             "v${info.versionName} available (current v${BuildConfig.VERSION_NAME})"
         dlgBinding.tvUpdateDialogSource.text = "Ready to download from ${info.source}."
@@ -999,9 +1805,48 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             .setCancelable(true)
             .create()
 
-        dlgBinding.btnUpdateClose.setOnClickListener { dialog.dismiss() }
+        fun launchOrRequestInstall(apkFile: File) {
+            if (!AppUpdateChecker.canInstallPackages(this@MainActivity)) {
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text =
+                    "Enable 'Allow from this source', then tap Update Now to install (APK ready)."
+                AppUpdateChecker.openInstallPermissionSettings(this@MainActivity)
+                return
+            }
+            runCatching {
+                AppUpdateChecker.launchApkInstaller(this@MainActivity, apkFile)
+                dialog.dismiss()
+            }.onFailure { ex ->
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text = "Installer error: ${ex.message}"
+            }
+        }
+
+        dlgBinding.btnUpdateClose.setOnClickListener {
+            if (updateDownloadJob?.isActive == true) {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = null
+                dlgBinding.btnUpdateNow.isEnabled = true
+                dlgBinding.btnUpdateClose.text = getString(R.string.btn_close)
+                dlgBinding.pbUpdateDownload.visibility = View.GONE
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text = "Download cancelled."
+                dialog.setCancelable(true)
+            } else {
+                dialog.dismiss()
+            }
+        }
 
         dlgBinding.btnUpdateNow.setOnClickListener {
+            if (updateDownloadJob?.isActive == true) return@setOnClickListener
+
+            // Reuse already downloaded & verified APK across install-permission roundtrip
+            val cached = cachedDownloadedApk
+            if (cached != null && cachedDownloadedVersion == info.versionName && cached.exists()) {
+                launchOrRequestInstall(cached)
+                return@setOnClickListener
+            }
+
             if (info.apkDownloadUrl.isBlank() && info.apiAssetUrl.isBlank()) {
                 openExternalUrl(info.releaseHtmlUrl)
                 dialog.dismiss()
@@ -1009,43 +1854,53 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
 
             dlgBinding.btnUpdateNow.isEnabled = false
-            dlgBinding.btnUpdateClose.isEnabled = false
+            dlgBinding.btnUpdateClose.isEnabled = true
+            dlgBinding.btnUpdateClose.text = "Cancel"
             dlgBinding.pbUpdateDownload.visibility = View.VISIBLE
+            dlgBinding.pbUpdateDownload.isIndeterminate = false
             dlgBinding.pbUpdateDownload.progress = 0
             dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
             dlgBinding.tvUpdateDialogProgress.text = "Starting download... 0%"
             dialog.setCancelable(false)
 
-            lifecycleScope.launch {
-                val res = AppUpdateChecker.downloadUpdateApk(
-                    context = this@MainActivity,
-                    info = info,
-                    githubToken = token
-                ) { pct ->
-                    runOnUiThread {
-                        dlgBinding.pbUpdateDownload.progress = pct
-                        dlgBinding.tvUpdateDialogProgress.text = "Downloading v${info.versionName}... $pct%"
+            updateDownloadJob = lifecycleScope.launch {
+                val res = try {
+                    AppUpdateChecker.downloadUpdateApk(
+                        context = applicationContext,
+                        info = info,
+                        githubToken = token
+                    ) { pct ->
+                        runUiIfAlive {
+                            if (!dialog.isShowing) return@runUiIfAlive
+                            if (pct < 0) {
+                                dlgBinding.pbUpdateDownload.isIndeterminate = true
+                                dlgBinding.tvUpdateDialogProgress.text = "Downloading v${info.versionName}..."
+                            } else {
+                                dlgBinding.pbUpdateDownload.isIndeterminate = false
+                                dlgBinding.pbUpdateDownload.progress = pct
+                                dlgBinding.tvUpdateDialogProgress.text = "Downloading v${info.versionName}... $pct%"
+                            }
+                        }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    Result.failure(ex)
                 }
 
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@launch
+
+                dlgBinding.btnUpdateClose.text = getString(R.string.btn_close)
                 dlgBinding.btnUpdateClose.isEnabled = true
                 dlgBinding.btnUpdateNow.isEnabled = true
+                dlgBinding.pbUpdateDownload.isIndeterminate = false
                 dialog.setCancelable(true)
 
                 res.onSuccess { apkFile ->
+                    cachedDownloadedApk = apkFile
+                    cachedDownloadedVersion = info.versionName
                     dlgBinding.tvUpdateDialogProgress.text = "Verified! Opening Android installer..."
-                    if (!AppUpdateChecker.canInstallPackages(this@MainActivity)) {
-                        dlgBinding.tvUpdateDialogProgress.text =
-                            "Enable 'Allow from this source' then tap Update Now again."
-                        AppUpdateChecker.openInstallPermissionSettings(this@MainActivity)
-                        return@onSuccess
-                    }
-                    runCatching {
-                        AppUpdateChecker.launchApkInstaller(this@MainActivity, apkFile)
-                        dialog.dismiss()
-                    }.onFailure { ex ->
-                        dlgBinding.tvUpdateDialogProgress.text = "Installer error: ${ex.message}"
-                    }
+                    launchOrRequestInstall(apkFile)
                 }.onFailure { ex ->
                     dlgBinding.tvUpdateDialogProgress.text = "Failed: ${ex.message}"
                     logActivity("Update download failed: ${ex.message}")
@@ -1053,65 +1908,133 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
         }
 
-        dialog.show()
+        trackAndShowDialog(dialog) {
+            updateDownloadJob?.cancel()
+            updateDownloadJob = null
+        }
     }
 
     // ==================== SAVED FILES DIALOG ====================
 
     private fun showSavedFilesDialog() {
-        val view = layoutInflater.inflate(R.layout.dialog_files, null)
-        val listView = view.findViewById<ListView>(R.id.lvSavedFiles)
-        val tvEmpty = view.findViewById<TextView>(R.id.tvEmptyFiles)
+        lifecycleScope.launch {
+            val initialEntries = withContext(Dispatchers.IO) { storage.listSavedFiles() }
+            runUiIfAlive {
+                val dlgBinding = DialogFilesBinding.inflate(layoutInflater)
+                var currentEntries = initialEntries
 
-        val entries = storage.listSavedFiles()
-        if (entries.isEmpty()) {
-            listView.visibility = View.GONE
-            tvEmpty.visibility = View.VISIBLE
-        } else {
-            val fmt = SimpleDateFormat("dd-MM HH:mm", Locale.US)
-            val labels = entries.map { e ->
-                val kb = (e.sizeBytes / 1024L).coerceAtLeast(1)
-                "[${if (e.displayName.endsWith(".pdf")) "PDF" else "ERR"}] ${e.displayName}\n${e.publicLocation} • ${kb}KB • ${fmt.format(Date(e.modifiedMs))}"
-            }
-            listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-            listView.setOnItemClickListener { _, _, position, _ ->
-                showFileActionsDialog(entries[position])
+                val dialog = MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Saved Screenshots & Receipts (${currentEntries.size})")
+                    .setView(dlgBinding.root)
+                    .setPositiveButton(getString(R.string.btn_close), null)
+                    .create()
+
+                fun bindEntries(entries: List<SavedFileEntry>) {
+                    currentEntries = entries
+                    dialog.setTitle("Saved Screenshots & Receipts (${entries.size})")
+                    if (entries.isEmpty()) {
+                        dlgBinding.lvSavedFiles.visibility = View.GONE
+                        dlgBinding.tvEmptyFiles.visibility = View.VISIBLE
+                    } else {
+                        dlgBinding.lvSavedFiles.visibility = View.VISIBLE
+                        dlgBinding.tvEmptyFiles.visibility = View.GONE
+                        val fmt = SimpleDateFormat("dd-MM HH:mm", Locale.US)
+                        val labels = entries.map { e ->
+                            val tag = if (e.displayName.endsWith(".pdf", ignoreCase = true)) "PDF" else "ERR"
+                            "[$tag] ${e.displayName}\n${e.publicLocation} • ${formatFileSize(e.sizeBytes)} • ${fmt.format(Date(e.modifiedMs))}"
+                        }
+                        dlgBinding.lvSavedFiles.adapter =
+                            ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, labels)
+                    }
+                }
+
+                dlgBinding.lvSavedFiles.setOnItemClickListener { _, _, position, _ ->
+                    val entry = currentEntries.getOrNull(position) ?: return@setOnItemClickListener
+                    showFileActionsDialog(
+                        entry = entry,
+                        parentDialog = dialog,
+                        onRefreshList = {
+                            lifecycleScope.launch {
+                                val refreshed = withContext(Dispatchers.IO) { storage.listSavedFiles() }
+                                runUiIfAlive {
+                                    if (dialog.isShowing) bindEntries(refreshed)
+                                }
+                            }
+                        }
+                    )
+                }
+
+                bindEntries(currentEntries)
+                trackAndShowDialog(dialog)
             }
         }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Saved Screenshots & Receipts (${entries.size})")
-            .setView(view)
-            .setPositiveButton("Close", null)
-            .show()
     }
 
-    private fun showFileActionsDialog(entry: SavedFileEntry) {
+    private fun showFileActionsDialog(
+        entry: SavedFileEntry,
+        parentDialog: AlertDialog,
+        onRefreshList: () -> Unit
+    ) {
         val isPdf = entry.displayName.endsWith(".pdf", ignoreCase = true)
         val actions = if (isPdf) {
-            arrayOf("Open PDF", "Share", "Select for Fitment Letter Upload")
+            arrayOf("Open PDF", "Share", "Select for Fitment Letter Upload", "Delete")
         } else {
-            arrayOf("View Screenshot", "Share")
+            arrayOf("View Screenshot", "Share", "Delete")
         }
-        AlertDialog.Builder(this)
+        val actionDlg = MaterialAlertDialogBuilder(this)
             .setTitle(entry.displayName)
             .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> openSavedFile(entry, isPdf)
-                    1 -> shareSavedFile(entry, isPdf)
-                    2 -> {
-                        selectedPdfFile = entry.file
-                        prefs.lastPdfPath = entry.file.absolutePath
-                        binding.tvSelectedPdf.text = "PDF: ${entry.displayName}"
-                        binding.toggleWorkflowMode.check(R.id.btnModeReceipt)
-                        showMainTab(MainTab.AUTOMATION)
+                when {
+                    which == 0 -> openSavedFile(entry, isPdf)
+                    which == 1 -> shareSavedFile(entry, isPdf)
+                    isPdf && which == 2 -> {
+                        lifecycleScope.launch {
+                            val valid = withContext(Dispatchers.IO) { storage.isValidReceiptFile(entry.file) }
+                            runUiIfAlive {
+                                if (!valid) {
+                                    Toast.makeText(this@MainActivity, "Selected PDF file is no longer available.", Toast.LENGTH_SHORT).show()
+                                    onRefreshList()
+                                    return@runUiIfAlive
+                                }
+                                selectedPdfFile = entry.file
+                                prefs.lastPdfPath = entry.file.absolutePath
+                                binding.tvSelectedPdf.text = "PDF: ${entry.displayName}"
+                                binding.toggleWorkflowMode.check(R.id.btnModeReceipt)
+                                showMainTab(MainTab.AUTOMATION)
+                                if (parentDialog.isShowing) parentDialog.dismiss()
+                            }
+                        }
+                    }
+                    else -> {
+                        lifecycleScope.launch {
+                            val deleted = withContext(Dispatchers.IO) { storage.deleteSavedFile(entry.file) }
+                            runUiIfAlive {
+                                if (deleted) {
+                                    if (selectedPdfFile?.absolutePath == entry.file.absolutePath) {
+                                        selectedPdfFile = null
+                                        prefs.lastPdfPath = ""
+                                        binding.tvSelectedPdf.text = getString(R.string.selected_pdf_default)
+                                    }
+                                    Toast.makeText(this@MainActivity, "Deleted ${entry.displayName}", Toast.LENGTH_SHORT).show()
+                                    onRefreshList()
+                                } else {
+                                    Toast.makeText(this@MainActivity, "Could not delete ${entry.displayName}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     }
                 }
             }
-            .show()
+            .setNegativeButton("Cancel", null)
+            .create()
+        trackAndShowDialog(actionDlg)
     }
 
     private fun openSavedFile(entry: SavedFileEntry, isPdf: Boolean) {
+        if (!entry.file.exists()) {
+            Toast.makeText(this, "File no longer exists", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             val uri = storage.getShareableUri(entry.file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1125,25 +2048,74 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun shareSavedFile(entry: SavedFileEntry, isPdf: Boolean) {
+        if (!entry.file.exists()) {
+            Toast.makeText(this, "File no longer exists", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             val uri = storage.getShareableUri(entry.file)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = if (isPdf) "application/pdf" else "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(entry.displayName, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(Intent.createChooser(intent, "Share ${entry.displayName}"))
+        }.onFailure { ex ->
+            Toast.makeText(this, "Could not share file: ${ex.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // ==================== HELPERS & DRAFT PERSISTENCE ====================
+    private fun formatFileSize(bytes: Long): String = when {
+        bytes <= 0L -> "0 B"
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    // ==================== DIALOG & PERMISSION HELPERS ====================
+
+    private fun trackAndShowDialog(dialog: AlertDialog, onDismiss: (() -> Unit)? = null) {
+        if (isFinishing || isDestroyed) return
+        activeDialogs.add(dialog)
+        dialog.setOnDismissListener {
+            activeDialogs.remove(dialog)
+            onDismiss?.invoke()
+        }
+        if (!dialog.isShowing) {
+            dialog.show()
+        }
+    }
+
+    private fun dismissActiveDialogs() {
+        activeDialogs.toList().forEach { dlg ->
+            runCatching { if (dlg.isShowing) dlg.dismiss() }
+        }
+        activeDialogs.clear()
+    }
+
+    private fun ensureLegacyStoragePermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted && !legacyStoragePermissionRequested) {
+            legacyStoragePermissionRequested = true
+            legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
+    // ==================== HELPERS, SERIALIZED JOBS & DRAFT PERSISTENCE ====================
 
     private fun syncVehicleNoAcrossTabs(vehNo: String) {
-        if (binding.etActVehicleNo.text?.toString()?.trim().orEmpty() != vehNo) {
-            binding.etActVehicleNo.setText(vehNo)
-        }
-        if (binding.etReceiptVehicleNo.text?.toString()?.trim().orEmpty() != vehNo) {
-            binding.etReceiptVehicleNo.setText(vehNo)
+        withProgrammaticUpdate {
+            if (binding.etActVehicleNo.text?.toString()?.trim().orEmpty() != vehNo) {
+                binding.etActVehicleNo.setText(vehNo)
+            }
+            if (binding.etReceiptVehicleNo.text?.toString()?.trim().orEmpty() != vehNo) {
+                binding.etReceiptVehicleNo.setText(vehNo)
+            }
         }
     }
 
@@ -1157,14 +2129,23 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun runExclusiveJob(block: suspend () -> Unit) {
-        currentJob?.cancel()
+        val prev = currentJob
         currentJob = lifecycleScope.launch {
+            prev?.cancelAndJoin()
             try {
                 block()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                onStatus("Unexpected error: ${ex.message}", BannerSeverity.ERROR, isRunning = false)
+                onStatus(
+                    "Unexpected error: ${ex.message ?: ex.javaClass.simpleName}",
+                    BannerSeverity.ERROR,
+                    isRunning = false
+                )
+            } finally {
+                if (currentJob === coroutineContext[Job]) {
+                    runUiIfAlive { setRunningButtonsVisible(false) }
+                }
             }
         }
     }
@@ -1173,9 +2154,22 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
-                    delay(4 * 60 * 1000L)
+                    val elapsed = System.currentTimeMillis() - lastKeepAliveMs
+                    val waitMs = (KEEP_ALIVE_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+                    if (waitMs > 0L) {
+                        delay(waitMs)
+                    }
+                    if (!isActive) break
                     if (prefs.keepAliveEnabled) {
-                        engine.triggerVahanKeepAlive()
+                        val busy = currentJob?.isActive == true
+                        val triggered = engine.triggerVahanKeepAlive(isAutomationBusy = busy, force = false)
+                        if (triggered) {
+                            lastKeepAliveMs = System.currentTimeMillis()
+                        } else {
+                            delay(30_000L)
+                        }
+                    } else {
+                        lastKeepAliveMs = System.currentTimeMillis()
                     }
                 }
             }
@@ -1214,40 +2208,74 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun restoreDraftInputs() {
-        if (prefs.lastRawDetails.isNotBlank()) binding.etRawDetails.setText(prefs.lastRawDetails)
-        if (prefs.lastVahanSerial.isNotBlank()) binding.etVahanSerial.setText(prefs.lastVahanSerial)
+        withProgrammaticUpdate {
+            if (prefs.lastRawDetails.isNotBlank()) binding.etRawDetails.setText(prefs.lastRawDetails)
+            if (prefs.lastVahanSerial.isNotBlank()) {
+                binding.etVahanSerial.setText(prefs.lastVahanSerial)
+                lastKnownVahanSerial = prefs.lastVahanSerial.trim().uppercase()
+            }
 
-        if (prefs.lastRegType == RegistrationType.NEW_VEHICLE) {
-            binding.regTypeToggleGroup.check(R.id.btnNewVehicle)
-        } else {
-            binding.regTypeToggleGroup.check(R.id.btnOldVehicle)
+            if (prefs.lastRegType == RegistrationType.NEW_VEHICLE) {
+                binding.regTypeToggleGroup.check(R.id.btnNewVehicle)
+            } else {
+                binding.regTypeToggleGroup.check(R.id.btnOldVehicle)
+            }
+
+            binding.etOldRegNo.setText(prefs.lastOldRegNo)
+            binding.etChassisNo.setText(prefs.lastChassisNo)
+            binding.etEngineLast5.setText(prefs.lastEngineLast5)
+
+            selectedStateCode = prefs.lastStateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
+            val stateOpt = VahanConstants.INDIAN_STATES.firstOrNull { it.code == selectedStateCode }
+            selectedStateLabel = stateOpt?.label ?: ""
+            if (stateOpt != null) binding.actvState.setText(stateOpt.label, false)
+
+            bindRtoAdapterForState(selectedStateCode, resetSelection = false)
+            if (selectedStateCode == "GJ") {
+                selectedRtoCode = prefs.lastRtoCode
+                val rtoOpt = VahanConstants.GUJARAT_RTOS.firstOrNull {
+                    it.code == selectedRtoCode && it.code.isNotBlank()
+                }
+                selectedRtoLabel = rtoOpt?.label ?: ""
+                binding.actvRto.setText(selectedRtoLabel, false)
+            } else {
+                selectedRtoCode = ""
+                selectedRtoLabel = ""
+                binding.actvRto.setText("", false)
+            }
+
+            binding.etActVehicleNo.setText(prefs.lastActVehicleNo)
+            val savedReceiptVeh = uiDraftPrefs.getString(KEY_UI_RECEIPT_VEH, "").orEmpty()
+                .ifBlank { prefs.lastActVehicleNo }
+            binding.etReceiptVehicleNo.setText(savedReceiptVeh)
+
+            binding.etActImei.setText(prefs.lastImei.take(15))
+            val savedLookupImei = uiDraftPrefs.getString(KEY_UI_LOOKUP_IMEI, "").orEmpty()
+                .ifBlank { prefs.lastImei }
+            binding.etLookupImei.setText(savedLookupImei)
+
+            binding.etActvCode.setText(prefs.lastActvCode)
+            binding.etCustomerName.setText(prefs.lastCustomerName)
+            binding.etCustomerMobile.setText(prefs.lastCustomerMobile)
         }
 
-        binding.etOldRegNo.setText(prefs.lastOldRegNo)
-        binding.etChassisNo.setText(prefs.lastChassisNo)
-        binding.etEngineLast5.setText(prefs.lastEngineLast5)
-
-        selectedStateCode = prefs.lastStateCode
-        val stateOpt = VahanConstants.INDIAN_STATES.firstOrNull { it.code == selectedStateCode }
-        if (stateOpt != null) binding.actvState.setText(stateOpt.label, false)
-
-        selectedRtoCode = prefs.lastRtoCode
-        val rtoOpt = VahanConstants.GUJARAT_RTOS.firstOrNull { it.code == selectedRtoCode && it.code.isNotBlank() }
-        if (rtoOpt != null) binding.actvRto.setText(rtoOpt.label, false)
-
-        binding.etActVehicleNo.setText(prefs.lastActVehicleNo)
-        binding.etReceiptVehicleNo.setText(prefs.lastActVehicleNo)
-        binding.etActImei.setText(prefs.lastImei)
-        binding.etLookupImei.setText(prefs.lastImei)
-        binding.etActvCode.setText(prefs.lastActvCode)
-        binding.etCustomerName.setText(prefs.lastCustomerName)
-        binding.etCustomerMobile.setText(prefs.lastCustomerMobile)
-
-        if (prefs.lastPdfPath.isNotBlank()) {
-            val f = File(prefs.lastPdfPath)
-            if (f.exists()) {
-                selectedPdfFile = f
-                binding.tvSelectedPdf.text = "PDF: ${f.name}"
+        val savedPath = prefs.lastPdfPath
+        if (savedPath.isNotBlank()) {
+            lifecycleScope.launch {
+                val validFile = withContext(Dispatchers.IO) {
+                    val f = File(savedPath)
+                    if (storage.isValidReceiptFile(f)) f else null
+                }
+                runUiIfAlive {
+                    if (validFile != null) {
+                        selectedPdfFile = validFile
+                        binding.tvSelectedPdf.text = "PDF: ${validFile.name}"
+                    } else {
+                        selectedPdfFile = null
+                        prefs.lastPdfPath = ""
+                        binding.tvSelectedPdf.text = getString(R.string.selected_pdf_default)
+                    }
+                }
             }
         }
     }
@@ -1263,30 +2291,86 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         prefs.lastOldRegNo = binding.etOldRegNo.text?.toString().orEmpty().trim().uppercase()
         prefs.lastChassisNo = binding.etChassisNo.text?.toString().orEmpty().trim().uppercase()
         prefs.lastEngineLast5 = binding.etEngineLast5.text?.toString().orEmpty().trim().uppercase()
-        prefs.lastStateCode = selectedStateCode
-        prefs.lastRtoCode = selectedRtoCode
-        prefs.lastActVehicleNo = binding.etActVehicleNo.text?.toString().orEmpty().trim().uppercase()
-        prefs.lastImei = binding.etActImei.text?.toString().orEmpty().trim()
+        prefs.lastStateCode = selectedStateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
+        prefs.lastRtoCode = if (prefs.lastStateCode == "GJ") selectedRtoCode else ""
+
+        val actVeh = binding.etActVehicleNo.text?.toString().orEmpty().trim().uppercase()
+        val receiptVeh = binding.etReceiptVehicleNo.text?.toString().orEmpty().trim().uppercase()
+        prefs.lastActVehicleNo = actVeh
+
+        val actImei = binding.etActImei.text?.toString().orEmpty().trim()
+        val lookupImei = binding.etLookupImei.text?.toString().orEmpty().trim()
+        prefs.lastImei = actImei.ifBlank { lookupImei }
+
         prefs.lastActvCode = binding.etActvCode.text?.toString().orEmpty().trim()
         prefs.lastCustomerName = binding.etCustomerName.text?.toString().orEmpty().trim()
         prefs.lastCustomerMobile = binding.etCustomerMobile.text?.toString().orEmpty().trim()
         prefs.lastPdfPath = selectedPdfFile?.absolutePath.orEmpty()
+
+        uiDraftPrefs.edit()
+            .putString(KEY_UI_RECEIPT_VEH, receiptVeh)
+            .putString(KEY_UI_LOOKUP_IMEI, lookupImei)
+            .apply()
     }
 
     private fun openExternalUrl(url: String) {
+        if (!UrlValidator.isSafeExternalHttpsUrl(url)) {
+            Toast.makeText(this, "Blocked unsafe external URL", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            startActivity(intent)
         }.onFailure {
             Toast.makeText(this, "No browser app found", Toast.LENGTH_SHORT).show()
         }
     }
 
+    private inline fun withProgrammaticUpdate(block: () -> Unit) {
+        val prev = isProgrammaticUpdate
+        isProgrammaticUpdate = true
+        try {
+            block()
+        } finally {
+            isProgrammaticUpdate = prev
+        }
+    }
+
+    private fun runUiIfAlive(block: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                block()
+            }
+        }
+    }
+
     // ==================== AUTOMATION ENGINE CALLBACKS ====================
 
+    override fun onPrepareAutoUpload(file: File) {
+        val uri = runCatching { storage.getShareableUri(file) }.getOrNull()
+        pendingAutoUploadUri = uri
+        pendingAutoUploadExpiryMs = if (uri != null) {
+            System.currentTimeMillis() + AUTO_UPLOAD_TTL_MS
+        } else {
+            0L
+        }
+    }
+
+    override fun onClearAutoUpload() {
+        pendingAutoUploadUri = null
+        pendingAutoUploadExpiryMs = 0L
+    }
+
+    override fun onRequestScreenshotWindow(): Window? =
+        if (!isFinishing && !isDestroyed) window else null
+
     override fun onStatus(message: String, severity: BannerSeverity, isRunning: Boolean) {
-        runOnUiThread {
+        runUiIfAlive {
             binding.tvLastStatus.text = message
-            binding.btnStopAutomation.visibility = if (isRunning) View.VISIBLE else View.GONE
+            setRunningButtonsVisible(isRunning)
             val colorRes = when (severity) {
                 BannerSeverity.SUCCESS -> R.color.vltd_success
                 BannerSeverity.WARNING -> R.color.vltd_warning
@@ -1308,12 +2392,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     override fun onSwitchPortal(tab: PortalTab) {
-        runOnUiThread { switchPortalInternal(tab) }
+        runUiIfAlive { switchPortalInternal(tab) }
     }
 
     override fun onCollapsePanel(collapse: Boolean) {
-        runOnUiThread {
-            // CGM-style UX: auto-jump to full-screen Browser tab for Save / Close / OTP / Login
+        runUiIfAlive {
             if (collapse) {
                 showMainTab(MainTab.BROWSER)
             } else {
@@ -1323,24 +2406,32 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     override fun onImeiIccidCaptured(imei: String, iccid: String) {
-        runOnUiThread {
+        runUiIfAlive {
             if (imei.isNotBlank()) {
-                binding.etActImei.setText(imei)
-                binding.etLookupImei.setText(imei)
+                withProgrammaticUpdate {
+                    binding.etActImei.setText(imei.take(15))
+                    binding.etLookupImei.setText(imei)
+                }
             }
-            logActivity("Verified IMEI=$imei ICCID=$iccid")
+            logActivity(
+                "Verified IMEI=${UrlValidator.maskIdentifier(imei)} ICCID=${UrlValidator.maskIdentifier(iccid)}"
+            )
             updateParsedPreview()
             saveDraftInputs()
         }
     }
 
     override fun onActivationStatusUpdated(result: ActivationStatusResult) {
-        runOnUiThread {
-            if (result.imei.isNotBlank()) {
-                binding.etActImei.setText(result.imei)
-                binding.etLookupImei.setText(result.imei)
+        runUiIfAlive {
+            withProgrammaticUpdate {
+                if (result.imei.isNotBlank()) {
+                    binding.etActImei.setText(result.imei.take(15))
+                    binding.etLookupImei.setText(result.imei)
+                }
+                if (result.actvCode.isNotBlank()) {
+                    binding.etActvCode.setText(result.actvCode)
+                }
             }
-            if (result.actvCode.isNotBlank()) binding.etActvCode.setText(result.actvCode)
 
             styleCheckChip(binding.chipLogin, "Login", result.loginPassed)
             styleCheckChip(binding.chipPvt, "PVT", result.pvtPassed)
@@ -1374,10 +2465,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         tv.background = drawable
         tv.setTextColor(fg)
         tv.text = if (passed) "✓ $label" else "✕ $label"
+        tv.contentDescription = "$label: ${if (passed) "passed" else "pending"}"
     }
 
     override fun onErrorScreenshotSaved(entry: SavedFileEntry, reason: String) {
-        runOnUiThread {
+        runUiIfAlive {
             showPersistentAlert("Error Screenshot Saved", "${entry.publicLocation}\n$reason", isError = true)
             logActivity("Screenshot saved: ${entry.displayName} ($reason)")
             Toast.makeText(this, "Error screenshot saved: ${entry.publicLocation}", Toast.LENGTH_LONG).show()
@@ -1385,7 +2477,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     override fun onReceiptPdfSaved(entry: SavedFileEntry) {
-        runOnUiThread {
+        runUiIfAlive {
             selectedPdfFile = entry.file
             prefs.lastPdfPath = entry.file.absolutePath
             binding.tvSelectedPdf.text = "PDF: ${entry.displayName}"
@@ -1395,7 +2487,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     override fun onSessionExpired(portal: PortalTab, url: String) {
-        runOnUiThread {
+        runUiIfAlive {
             if (portal == PortalTab.VAHAN) {
                 updateVahanSessionBadge(url)
                 showPersistentAlert(
@@ -1407,28 +2499,180 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    // ==================== VAHAN-ONLY JAVASCRIPT BRIDGE ====================
+
+    private fun clearReceiptChunkBuffer() {
+        activeReceiptTransferId = ""
+        receiptTransferOverflowed = false
+        receiptChunkBuffer.setLength(0)
+        receiptChunkBuffer.trimToSize()
+    }
+
     private inner class AndroidJsBridge {
         @JavascriptInterface
-        fun onKeepAliveResult(alive: Boolean, url: String) {
-            runOnUiThread {
+        fun onKeepAliveResult(alive: Boolean, url: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                val safeUrl = url.orEmpty()
                 if (!alive) {
-                    updateVahanSessionBadge(url)
+                    updateVahanSessionBadge(safeUrl)
                     showPersistentAlert(
                         "Vahan Session Expired",
                         "Please log in & solve CAPTCHA in Browser tab (your form data is saved).",
                         isError = false
                     )
-                } else if (url.startsWith("http")) {
-                    updateVahanSessionBadge(url)
+                } else if (UrlValidator.isTrustedVahanUrl(safeUrl)) {
+                    lastKeepAliveMs = System.currentTimeMillis()
+                    updateVahanSessionBadge(safeUrl)
                 }
             }
         }
 
         @JavascriptInterface
-        fun onReceiptPopupUrl(url: String) {
-            runOnUiThread {
-                if (url.isNotBlank()) handleDetectedReceiptUrl(url)
+        fun onReceiptPopupUrl(url: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                val raw = url?.trim().orEmpty()
+                if (raw.isBlank()) return@runUiIfAlive
+                val resolved = UrlValidator.resolveAgainst(binding.vahanWebView.url, raw)
+                when {
+                    UrlValidator.isTrustedVahanDownloadUrl(resolved) -> {
+                        handleDetectedReceiptUrl(resolved)
+                    }
+                    resolved.startsWith("blob:", ignoreCase = true) ||
+                        resolved.startsWith("data:", ignoreCase = true) -> {
+                        if (::engine.isInitialized) {
+                            engine.tryConsumeReceiptDownload(resolved)
+                        }
+                    }
+                }
             }
+        }
+
+        @JavascriptInterface
+        fun onReceiptChunkStart(transferId: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                val tid = transferId?.trim().orEmpty()
+                if (tid.isBlank()) return@runUiIfAlive
+                clearReceiptChunkBuffer()
+                activeReceiptTransferId = tid
+                receiptTransferOverflowed = false
+            }
+        }
+
+        @JavascriptInterface
+        fun onReceiptChunk(transferId: String?, base64Chunk: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                val tid = transferId?.trim().orEmpty()
+                val chunk = base64Chunk.orEmpty()
+                if (tid.isBlank() || tid != activeReceiptTransferId || receiptTransferOverflowed) return@runUiIfAlive
+                if (receiptChunkBuffer.length + chunk.length > MAX_RECEIPT_BASE64_CHARS) {
+                    receiptTransferOverflowed = true
+                    receiptChunkBuffer.setLength(0)
+                    receiptChunkBuffer.trimToSize()
+                    if (::engine.isInitialized) {
+                        engine.onReceiptTransferFailed("PDF exceeds 15 MB limit.")
+                    }
+                    return@runUiIfAlive
+                }
+                receiptChunkBuffer.append(chunk)
+            }
+        }
+
+        @JavascriptInterface
+        fun onReceiptChunkEnd(transferId: String?, success: Boolean, errorMsg: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                val tid = transferId?.trim().orEmpty()
+                if (!success) {
+                    if (tid == activeReceiptTransferId) clearReceiptChunkBuffer()
+                    if (::engine.isInitialized) {
+                        engine.onReceiptTransferFailed(errorMsg?.trim().orEmpty().ifBlank { "PDF transfer failed" })
+                    }
+                    return@runUiIfAlive
+                }
+                if (tid.isBlank() || tid != activeReceiptTransferId) return@runUiIfAlive
+                if (receiptTransferOverflowed) {
+                    clearReceiptChunkBuffer()
+                    return@runUiIfAlive
+                }
+                val payload = receiptChunkBuffer.toString()
+                clearReceiptChunkBuffer()
+                if (payload.isBlank()) {
+                    if (::engine.isInitialized) {
+                        engine.onReceiptTransferFailed("Empty PDF payload received.")
+                    }
+                    return@runUiIfAlive
+                }
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val decodedRes = runCatching {
+                        val bytes = Base64.decode(payload, Base64.DEFAULT)
+                        if (bytes.isEmpty()) error("Decoded PDF is empty.")
+                        if (bytes.size > MAX_RECEIPT_BYTES) error("PDF exceeds 15 MB limit.")
+                        bytes
+                    }
+                    if (::engine.isInitialized) {
+                        decodedRes.onSuccess { bytes ->
+                            engine.onReceiptBytesReceived(bytes)
+                        }.onFailure { ex ->
+                            engine.onReceiptTransferFailed(ex.message ?: "Base64 decode failed")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== SUBSTRING-FILTERING DROPDOWN ADAPTER ====================
+
+    private class SubstringSelectAdapter(
+        context: Context,
+        private val allItems: List<SelectOption>,
+        private val currentSelectedTextProvider: () -> String
+    ) : ArrayAdapter<SelectOption>(context, android.R.layout.simple_dropdown_item_1line, ArrayList(allItems)) {
+
+        private val filtered = ArrayList<SelectOption>(allItems)
+
+        override fun getCount(): Int = filtered.size
+
+        override fun getItem(position: Int): SelectOption? = filtered.getOrNull(position)
+
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getFilter(): Filter = object : Filter() {
+            override fun performFiltering(constraint: CharSequence?): FilterResults {
+                val query = constraint?.toString()?.trim().orEmpty()
+                val selectedText = currentSelectedTextProvider().trim()
+                val matches = if (query.isEmpty() || (selectedText.isNotEmpty() && query.equals(selectedText, ignoreCase = true))) {
+                    allItems
+                } else {
+                    allItems.filter { opt ->
+                        opt.label.contains(query, ignoreCase = true) ||
+                            opt.code.equals(query, ignoreCase = true)
+                    }
+                }
+                return FilterResults().apply {
+                    values = matches
+                    count = matches.size
+                }
+            }
+
+            @Suppress("UNCHECKED_CAST")
+            override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
+                filtered.clear()
+                val list = results?.values as? List<SelectOption>
+                if (list != null) {
+                    filtered.addAll(list)
+                } else {
+                    filtered.addAll(allItems)
+                }
+                notifyDataSetChanged()
+            }
+
+            override fun convertResultToString(resultValue: Any?): CharSequence =
+                (resultValue as? SelectOption)?.label ?: super.convertResultToString(resultValue)
         }
     }
 
@@ -1440,4 +2684,16 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 onChanged(s?.toString().orEmpty())
             }
         }
+
+    companion object {
+        private const val JS_BRIDGE_NAME = "AndroidBridge"
+        private const val UI_DRAFT_PREFS_NAME = "vltd_ui_drafts"
+        private const val KEY_UI_RECEIPT_VEH = "draft_receipt_veh"
+        private const val KEY_UI_LOOKUP_IMEI = "draft_lookup_imei"
+        private const val KEEP_ALIVE_INTERVAL_MS = 4 * 60 * 1000L
+        private const val AUTO_UPLOAD_TTL_MS = 5_000L
+        private const val POPUP_CAPTURE_TIMEOUT_MS = 15_000L
+        private const val MAX_RECEIPT_BYTES = 15 * 1024 * 1024
+        private const val MAX_RECEIPT_BASE64_CHARS = 21 * 1024 * 1024
+    }
 }

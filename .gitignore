@@ -1,8 +1,10 @@
 # Android / Gradle build outputs
 *.iml
 .gradle/
+.kotlin/
 /local.properties
 /.idea/
+.vscode/
 .DS_Store
 /build/
 /app/build/
@@ -14,3 +16,8 @@ hs_err_*.log
 replay_pid*.log
 *.jks
 *.keystore
+*.p12
+*.pem
+keystore.properties
+*.apk
+*.aab

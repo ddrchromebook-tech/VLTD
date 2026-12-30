@@ -43,7 +43,8 @@ data class ActivationCheckItem(
     val passed: Boolean,
     val rawPacket: String,
     val message: String,
-    val timeOrValidity: String
+    val timeOrValidity: String,
+    val fullRowText: String = ""
 )
 
 data class ActivationStatusResult(
@@ -55,24 +56,37 @@ data class ActivationStatusResult(
     val checks: List<ActivationCheckItem> = emptyList(),
     val actvCode: String = "",
     val esimValidity: String = "",
-    val hasFinalFormInputs: Boolean = false
+    val hasFinalFormInputs: Boolean = false,
+    val vehicleLabel: String = ""
 ) {
     fun findCheck(keyword: String): ActivationCheckItem? =
         checks.firstOrNull { it.name.contains(keyword, ignoreCase = true) }
 
-    val loginPassed: Boolean get() = findCheck("Login")?.passed == true
-    val pvtPassed: Boolean get() = findCheck("PVT")?.passed == true
-    val healthPassed: Boolean get() = findCheck("Health")?.passed == true
-    val emrOnPassed: Boolean get() = findCheck("Emergency ON")?.passed == true
-    val emrOffPassed: Boolean get() = findCheck("Emergency OFF")?.passed == true
-    val esimPassed: Boolean get() = findCheck("E-SIM")?.passed == true
-    val actvSmsPassed: Boolean get() = findCheck("Activation Sms")?.passed == true
+    private fun findAnyCheck(vararg keywords: String): ActivationCheckItem? =
+        keywords.firstNotNullOfOrNull { kw -> findCheck(kw) }
 
-    val passedCount: Int get() = checks.count { it.passed }
+    val loginPassed: Boolean get() = findAnyCheck("Login")?.passed == true
+    val pvtPassed: Boolean get() = findAnyCheck("PVT")?.passed == true
+    val healthPassed: Boolean get() = findAnyCheck("Health")?.passed == true
+    val emrOnPassed: Boolean get() = findAnyCheck("Emergency ON", "EMR ON", "Panic ON")?.passed == true
+    val emrOffPassed: Boolean get() = findAnyCheck("Emergency OFF", "EMR OFF", "Panic OFF")?.passed == true
+    val esimPassed: Boolean get() = findAnyCheck("E-SIM", "eSIM", "ESIM")?.passed == true
+    val actvSmsPassed: Boolean
+        get() = findAnyCheck("Activation Sms", "Activation SMS", "ACTV SMS", "SMS Response")?.passed == true
+
+    val passedCount: Int
+        get() = listOf(
+            loginPassed,
+            pvtPassed,
+            healthPassed,
+            emrOnPassed,
+            emrOffPassed,
+            esimPassed,
+            actvSmsPassed
+        ).count { it }
+
     val allSevenPassed: Boolean
-        get() = checks.size >= 7 &&
-            loginPassed && pvtPassed && healthPassed &&
-            emrOnPassed && emrOffPassed && esimPassed && actvSmsPassed
+        get() = checks.size >= 7 && passedCount == 7
 }
 
 enum class BannerSeverity {

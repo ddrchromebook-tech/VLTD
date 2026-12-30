@@ -4,16 +4,31 @@
         <item name="colorPrimary">@color/vltd_primary</item>
         <item name="colorOnPrimary">@color/vltd_on_primary</item>
         <item name="colorPrimaryContainer">@color/vltd_primary_container</item>
-        <item name="colorOnPrimaryContainer">@color/vltd_toolbar</item>
+        <item name="colorOnPrimaryContainer">@color/vltd_text</item>
+
         <item name="colorSecondary">@color/vltd_primary_light</item>
         <item name="colorOnSecondary">@color/vltd_on_primary</item>
         <item name="colorSecondaryContainer">@color/vltd_primary_container</item>
-        <item name="colorOnSecondaryContainer">@color/vltd_toolbar</item>
+        <item name="colorOnSecondaryContainer">@color/vltd_text</item>
+
+        <item name="colorTertiary">@color/vltd_accent_saffron_dark</item>
+        <item name="colorOnTertiary">@color/vltd_on_primary</item>
+        <item name="colorTertiaryContainer">@color/vltd_accent_saffron_container</item>
+        <item name="colorOnTertiaryContainer">@color/vltd_on_saffron_container</item>
+
         <item name="colorSurface">@color/vltd_card</item>
+        <item name="colorOnSurface">@color/vltd_text</item>
         <item name="colorSurfaceVariant">@color/vltd_browser_bar</item>
+        <item name="colorOnSurfaceVariant">@color/vltd_muted</item>
+
         <item name="colorOutline">@color/vltd_outline</item>
+        <item name="colorOutlineVariant">@color/vltd_outline_subtle</item>
+
+        <item name="colorError">@color/vltd_error</item>
+        <item name="colorOnError">@color/vltd_on_primary</item>
+        <item name="colorErrorContainer">@color/vltd_error_bg</item>
+        <item name="colorOnErrorContainer">@color/vltd_error</item>
+
         <item name="android:colorBackground">@color/vltd_surface</item>
-        <item name="android:statusBarColor">@color/vltd_toolbar</item>
-        <item name="android:navigationBarColor">@color/vltd_card</item>
     </style>
 </resources>

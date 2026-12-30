@@ -3,10 +3,10 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item
         android:id="@+id/action_saved_files"
-        android:title="Saved Screenshots &amp; PDFs"
+        android:title="@string/menu_saved_files"
         app:showAsAction="never" />
     <item
         android:id="@+id/action_check_updates"
-        android:title="Check for Updates"
+        android:title="@string/menu_check_updates"
         app:showAsAction="never" />
 </menu>

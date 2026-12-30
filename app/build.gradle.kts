@@ -1,7 +1,32 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(envName: String, propName: String): String =
+    System.getenv(envName)?.trim().takeUnless { it.isNullOrEmpty() }
+        ?: keystoreProperties.getProperty(propName)?.trim().takeUnless { it.isNullOrEmpty() }
+        ?: keystoreProperties.getProperty(envName)?.trim().orEmpty()
+
+val releaseKeystorePath = signingProp("VLTD_KEYSTORE_PATH", "storeFile")
+val releaseKeystorePass = signingProp("VLTD_KEYSTORE_PASS", "storePassword")
+val releaseKeyAlias = signingProp("VLTD_KEY_ALIAS", "keyAlias")
+val releaseKeyPass = signingProp("VLTD_KEY_PASS", "keyPassword")
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    rootProject.file(releaseKeystorePath).isFile &&
+    releaseKeystorePass.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPass.isNotEmpty()
 
 android {
     namespace = "com.vltd.automation"
@@ -11,19 +36,38 @@ android {
         applicationId = "com.vltd.automation"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Keep English resources only to avoid bundling 80+ unused Material/AppCompat locales
+        resourceConfigurations += listOf("en")
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystorePath)
+                storePassword = releaseKeystorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -32,13 +76,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         viewBinding = true
         buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/DEPENDENCIES"
+            )
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = true
     }
 
     testOptions {
@@ -49,6 +104,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -56,8 +117,9 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

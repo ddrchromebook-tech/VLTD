@@ -1,8 +1,8 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "title": "VLTD Automation v1.1.0",
-  "changelog": "- Redesigned UI & UX matching CGM Automation: dark slate toolbar, clean 3-tab Bottom Navigation (Automate / Browser / Settings), and Material Card sections\n- Added GPSBull AI 'Ask Bot' WhatsApp lookup shortcut (+91 8796164767) with instant copy/paste parsing preview\n- Added Persistent Alert Banner card for instant IMEI/ICCID errors & session alerts\n- Added dedicated full-screen Browser tab keeping both Vahan & GPSBull OTA sessions alive in parallel\n- Added CGM-style Update Available dialog with signing-certificate verification, live download progress, and Activity Log in Settings",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/raw/main/VLTD-Automation-v1.1.0.apk",
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "title": "VLTD Automation v1.2.0",
+  "changelog": "- Official Vahan Parivahan Leaf Green theme (#599F12) with redesigned adaptive, monochrome (Android 13+), and mdpi-xxxhdpi launcher icons\n- Android 15 (API 35) edge-to-edge insets support, always-visible live status strip, and Browser STOP & Shot controls\n- Hardened WebView origin allowlists, Vahan-only JS bridge, system-CA production network security, encrypted PII drafts, scoped FileProvider, and fail-closed update certificate & anti-downgrade verification\n- Upgraded Vahan & GPSBull OTA automation reliability: SelectCheckboxMenu Growspace fix, strict AJAX/BlockUI idle detection, pre-send OTA snapshot diffing with strict OK ACK matching, and POST/blob chunked Fitment Receipt PDF capture & upload\n- Substring-searchable Gujarat RTO dropdown, PixelCopy WebView error screenshots, MediaStore duplicate/pending cleanup, and Delete/Refresh in Saved Files",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.0/VLTD-Automation-v1.2.0.apk",
   "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/latest"
 }

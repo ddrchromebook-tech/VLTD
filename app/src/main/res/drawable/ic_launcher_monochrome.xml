@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- GPS signal arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M63.91,28.39A22.6,22.6 0 0,1 75.24,40.97"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.3" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.67,26.82A25.8,25.8 0 0,1 77.19,37.39"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
+
+    <!-- Location pin ring (evenOdd cutout of inner core) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M36.78,57.86A19.5,19.5 0 1,1 71.22,57.86C66.29,67.13 58.0,75.4 54.0,81.2C50.0,75.4 41.71,67.13 36.78,57.86ZM40.5,48.7a13.5,13.5 0 1,0 27,0a13.5,13.5 0 1,0 -27,0z" />
+
+    <!-- Inner front vehicle silhouette with windshield cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M48.6,42.2L59.4,42.2C60.2,42.2 60.9,42.7 61.2,43.5L62.6,47.2C63.2,47.5 63.5,48.1 63.5,48.8L63.5,52.6C63.5,53.3 63.0,53.8 62.3,53.8L61.7,53.8L61.7,55.2C61.7,55.9 61.1,56.4 60.4,56.4L59.4,56.4C58.7,56.4 58.1,55.9 58.1,55.2L58.1,53.8L49.9,53.8L49.9,55.2C49.9,55.9 49.3,56.4 48.6,56.4L47.6,56.4C46.9,56.4 46.3,55.9 46.3,55.2L46.3,53.8L45.7,53.8C45.0,53.8 44.5,53.3 44.5,52.6L44.5,48.8C44.5,48.1 44.8,47.5 45.4,47.2L46.8,43.5C47.1,42.7 47.8,42.2 48.6,42.2ZM48.9,43.9L59.1,43.9L60.3,47.3L47.7,47.3Z" />
+</vector>

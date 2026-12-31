@@ -92,6 +92,31 @@ class WhatsAppDetailsParserTest {
     }
 
     @Test
+    fun normalizesDirectVahanSerialEntryAndBareSerialVariants() {
+        assertEquals(
+            "GPSB4GA122670567997",
+            WhatsAppDetailsParser.normalizeDirectVahanSerial("  gpsb4ga 122670567997 \u200B ")
+        )
+        assertEquals(
+            "GPSB4GA122670567997",
+            WhatsAppDetailsParser.normalizeDirectVahanSerial("Vahan: GPSB4GA122670567997")
+        )
+        assertEquals(
+            "GPSB4GA122670567997",
+            WhatsAppDetailsParser.normalizeDirectVahanSerial("*Details*\nUID: 1234567890\nVahan: GPSB4GA122670567997")
+        )
+        assertEquals(
+            "GPSB4GA122670567997",
+            WhatsAppDetailsParser.parseDeviceMessage("  gpsb4ga 122670567997  ").vahanSerial
+        )
+        assertEquals(
+            "GPSB4GA-122670567997",
+            WhatsAppDetailsParser.parseDeviceMessage("GPSB4GA-122670567997").vahanSerial
+        )
+        assertEquals("", WhatsAppDetailsParser.normalizeDirectVahanSerial("   "))
+    }
+
+    @Test
     fun extractsActvCodeAndAvoidsNonSixDigitOrMsisdnCollisions() {
         val msg = "Kindly send the activation message ACTV,123456,9999999999/ 919999999998 to the Primary MSISDN (5000000000001)"
         assertEquals("123456", WhatsAppDetailsParser.extractActvCode(msg))

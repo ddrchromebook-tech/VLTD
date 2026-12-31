@@ -7,11 +7,6 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <queries>
-        <package android:name="com.whatsapp.w4b" />
-        <package android:name="com.whatsapp" />
-    </queries>
-
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

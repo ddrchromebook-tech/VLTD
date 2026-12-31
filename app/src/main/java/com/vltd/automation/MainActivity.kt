@@ -74,7 +74,6 @@ import com.vltd.automation.storage.LocalMediaStorage
 import com.vltd.automation.update.AppUpdateChecker
 import com.vltd.automation.update.AppUpdateInfo
 import com.vltd.automation.update.UpdateCheckResult
-import com.vltd.automation.util.GpsBullBotHelper
 import com.vltd.automation.util.NetworkResilience
 import com.vltd.automation.webview.AutomationEngine
 import com.vltd.automation.webview.AutomationScripts
@@ -1279,19 +1278,36 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         bindRtoAdapterForState(selectedStateCode, resetSelection = false)
 
-        // WhatsApp Ask Bot shortcut
-        binding.btnFetchGpsBull.setOnClickListener { launchGpsBullBotLookup() }
-
         binding.btnPasteDetails.setOnClickListener {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
             if (clip.isBlank()) {
                 Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-            } else {
+                return@setOnClickListener
+            }
+            val parsed = WhatsAppDetailsParser.parseDeviceMessage(clip)
+            val isStructuredBlock = clip.contains('\n') || clip.contains('\r') ||
+                clip.contains(':') || parsed.imei.isNotBlank() || parsed.iccid.isNotBlank()
+            if (isStructuredBlock) {
                 withProgrammaticUpdate {
                     binding.etRawDetails.setText(clip)
                 }
                 parseAndBindWhatsAppText(clip, isExplicitPaste = true)
+            } else {
+                // Direct single Vahan Serial Number paste — populate serial directly without requiring a *Details* block
+                val directSerial = parsed.vahanSerial.ifBlank {
+                    WhatsAppDetailsParser.normalizeDirectVahanSerial(clip)
+                }
+                withProgrammaticUpdate {
+                    binding.etRawDetails.setText("")
+                    binding.etVahanSerial.setText(directSerial)
+                    if (lastKnownVahanSerial.isNotBlank() && directSerial != lastKnownVahanSerial) {
+                        binding.etActImei.setText("")
+                        binding.etActvCode.setText("")
+                    }
+                    lastKnownVahanSerial = directSerial
+                }
+                updateParsedPreview()
             }
         }
 
@@ -1300,22 +1316,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             withProgrammaticUpdate {
                 binding.etRawDetails.setText("")
                 binding.etVahanSerial.setText("")
-                binding.etLookupImei.setText("")
                 binding.etActImei.setText("")
                 binding.etActvCode.setText("")
             }
             updateParsedPreview()
         }
-
-        binding.etLookupImei.addTextChangedListener(simpleAfterTextChanged { txt ->
-            if (isProgrammaticUpdate) return@simpleAfterTextChanged
-            val clean = txt.trim()
-            if (clean.length == 15 && binding.etActImei.text.isNullOrBlank()) {
-                withProgrammaticUpdate {
-                    binding.etActImei.setText(clean)
-                }
-            }
-        })
 
         binding.etRawDetails.addTextChangedListener(simpleAfterTextChanged { text ->
             if (isProgrammaticUpdate) return@simpleAfterTextChanged
@@ -1328,10 +1333,39 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         binding.etVahanSerial.addTextChangedListener(simpleAfterTextChanged { txt ->
             if (isProgrammaticUpdate) return@simpleAfterTextChanged
-            val cleaned = txt.trim().uppercase()
+            // If user long-pressed Paste with a full *Details* block or "Vahan: ..." inside the serial field, auto-clean it
+            if (txt.contains('\n') || txt.contains('\r') || txt.contains(':')) {
+                val parsed = WhatsAppDetailsParser.parseDeviceMessage(txt)
+                val clean = parsed.vahanSerial.ifBlank { WhatsAppDetailsParser.normalizeDirectVahanSerial(txt) }
+                if (clean.isNotBlank() && clean != txt.trim()) {
+                    withProgrammaticUpdate {
+                        binding.etVahanSerial.setText(clean)
+                        binding.etVahanSerial.setSelection(clean.length)
+                        if (parsed.imei.isNotBlank()) {
+                            binding.etActImei.setText(parsed.imei.take(15))
+                        }
+                        if (lastKnownVahanSerial.isNotBlank() && clean != lastKnownVahanSerial) {
+                            binding.etActvCode.setText("")
+                        }
+                    }
+                    lastKnownVahanSerial = clean
+                    updateParsedPreview(if (parsed.imei.isNotBlank() || parsed.iccid.isNotBlank()) parsed else null)
+                    return@simpleAfterTextChanged
+                }
+            }
+            val cleaned = WhatsAppDetailsParser.normalizeDirectVahanSerial(txt)
             if (cleaned.isNotBlank() && lastKnownVahanSerial.isNotBlank() && cleaned != lastKnownVahanSerial) {
+                val rawParsed = WhatsAppDetailsParser.parseDeviceMessage(binding.etRawDetails.text?.toString().orEmpty())
                 withProgrammaticUpdate {
                     binding.etActvCode.setText("")
+                    // Clear stale IMEI copied from an older *Details* block when user switches to a different direct serial
+                    if (rawParsed.vahanSerial.isNotBlank() &&
+                        !rawParsed.vahanSerial.equals(cleaned, ignoreCase = true) &&
+                        rawParsed.imei.isNotBlank() &&
+                        binding.etActImei.text?.toString()?.trim() == rawParsed.imei.take(15)
+                    ) {
+                        binding.etActImei.setText("")
+                    }
                 }
             }
             lastKnownVahanSerial = cleaned
@@ -1392,9 +1426,25 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         })
 
         binding.btnRunAddVltd.setOnClickListener {
-            val serial = binding.etVahanSerial.text?.toString().orEmpty().trim().uppercase()
+            var serial = WhatsAppDetailsParser.normalizeDirectVahanSerial(
+                binding.etVahanSerial.text?.toString().orEmpty()
+            )
             if (serial.isBlank()) {
-                onStatus("Paste GPSBull AI details or enter Vahan Serial first.", BannerSeverity.WARNING, false)
+                val fallbackRaw = binding.etRawDetails.text?.toString().orEmpty()
+                if (fallbackRaw.isNotBlank()) {
+                    serial = WhatsAppDetailsParser.parseDeviceMessage(fallbackRaw).vahanSerial
+                        .ifBlank { WhatsAppDetailsParser.normalizeDirectVahanSerial(fallbackRaw) }
+                    if (serial.isNotBlank()) {
+                        withProgrammaticUpdate {
+                            binding.etVahanSerial.setText(serial)
+                            lastKnownVahanSerial = serial
+                        }
+                        updateParsedPreview()
+                    }
+                }
+            }
+            if (serial.isBlank()) {
+                onStatus("Enter Vahan Serial Number or paste Details block first.", BannerSeverity.WARNING, false)
                 return@setOnClickListener
             }
             val isNew = binding.btnNewVehicle.isChecked
@@ -1455,46 +1505,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 }
             }
         }
-    }
-
-    private fun launchGpsBullBotLookup() {
-        val rawImei = binding.etLookupImei.text?.toString().orEmpty().trim()
-        if (!GpsBullBotHelper.isValidImei(rawImei)) {
-            binding.etLookupImei.error = "Enter valid IMEI (7-22 digits)"
-            binding.etLookupImei.requestFocus()
-            return
-        }
-        binding.etLookupImei.error = null
-        val url = runCatching { GpsBullBotHelper.buildWhatsAppLookupUrl(rawImei) }.getOrElse { err ->
-            binding.etLookupImei.error = err.message ?: "Invalid IMEI"
-            return
-        }
-        if (!UrlValidator.isSafeExternalHttpsUrl(url)) {
-            Toast.makeText(this, "Blocked unsafe WhatsApp lookup URL", Toast.LENGTH_SHORT).show()
-            return
-        }
-        saveDraftInputs()
-        Toast.makeText(this, "Copy the GPSBull AI reply and tap Paste here.", Toast.LENGTH_LONG).show()
-        val uri = url.toUri()
-        val openedBiz = runCatching {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, uri).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                    setPackage(GpsBullBotHelper.WHATSAPP_BUSINESS_PACKAGE)
-                }
-            )
-        }.isSuccess
-        if (openedBiz) return
-        val openedStd = runCatching {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, uri).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                    setPackage(GpsBullBotHelper.WHATSAPP_STANDARD_PACKAGE)
-                }
-            )
-        }.isSuccess
-        if (openedStd) return
-        openExternalUrl(url)
     }
 
     private fun bindRtoAdapterForState(stateCode: String, resetSelection: Boolean) {
@@ -1570,7 +1580,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             if (parsed.imei.isNotBlank()) {
                 if (isExplicitPaste || serialChanged || imeiChanged || prevImei.isBlank()) {
                     binding.etActImei.setText(parsed.imei.take(15))
-                    binding.etLookupImei.setText(parsed.imei)
                 }
             }
             if (serialChanged || imeiChanged) {
@@ -1583,7 +1592,12 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private fun updateParsedPreview(preParsed: ParsedDeviceDetails? = null) {
         val parsed = preParsed
             ?: WhatsAppDetailsParser.parseDeviceMessage(binding.etRawDetails.text?.toString().orEmpty())
-        val serial = binding.etVahanSerial.text?.toString().orEmpty().trim().uppercase()
+        val serial = WhatsAppDetailsParser.normalizeDirectVahanSerial(
+            binding.etVahanSerial.text?.toString().orEmpty()
+        )
+        val parsedMatchesSerial = parsed.vahanSerial.isBlank() ||
+            serial.isBlank() ||
+            parsed.vahanSerial.equals(serial, ignoreCase = true)
         val isNew = binding.btnNewVehicle.isChecked
         val effectiveState = selectedStateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
         val stateDisplay = VahanConstants.findStateLabel(effectiveState).ifBlank { effectiveState }
@@ -1598,10 +1612,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             "Maker    : ${VahanConstants.MAKER_TRIPPLE7BULL_LABEL}",
             "Model    : ${VahanConstants.MODEL_GPSBULL_4G_LABEL}",
             "Provider : ${VahanConstants.PROVIDER_GROWSPACE_LABEL}",
-            "Serial   : ${serial.ifBlank { "(paste GPSBull details)" }}"
+            "Serial   : ${serial.ifBlank { "(enter serial or paste details)" }}"
         )
-        if (parsed.imei.isNotBlank()) lines.add("IMEI     : ${parsed.imei}")
-        if (parsed.iccid.isNotBlank()) lines.add("ICCID    : ${parsed.iccid}")
+        if (parsedMatchesSerial && parsed.imei.isNotBlank()) lines.add("IMEI     : ${parsed.imei}")
+        if (parsedMatchesSerial && parsed.iccid.isNotBlank()) lines.add("ICCID    : ${parsed.iccid}")
         if (isNew) {
             val ch = binding.etChassisNo.text?.toString().orEmpty().trim().uppercase()
             val eng = binding.etEngineLast5.text?.toString().orEmpty().trim().uppercase()
@@ -1924,7 +1938,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         withProgrammaticUpdate {
             binding.etRawDetails.setText("")
             binding.etVahanSerial.setText("")
-            binding.etLookupImei.setText("")
             binding.etOldRegNo.setText("")
             binding.etChassisNo.setText("")
             binding.etEngineLast5.setText("")
@@ -2526,9 +2539,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             binding.etReceiptVehicleNo.setText(savedReceiptVeh)
 
             binding.etActImei.setText(prefs.lastImei.take(15))
-            val savedLookupImei = uiDraftPrefs.getString(KEY_UI_LOOKUP_IMEI, "").orEmpty()
-                .ifBlank { prefs.lastImei }
-            binding.etLookupImei.setText(savedLookupImei)
 
             binding.etActvCode.setText(prefs.lastActvCode)
             binding.etCustomerName.setText(prefs.lastCustomerName)
@@ -2575,8 +2585,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         prefs.lastActVehicleNo = actVeh
 
         val actImei = binding.etActImei.text?.toString().orEmpty().trim()
-        val lookupImei = binding.etLookupImei.text?.toString().orEmpty().trim()
-        prefs.lastImei = actImei.ifBlank { lookupImei }
+        prefs.lastImei = actImei
 
         prefs.lastActvCode = binding.etActvCode.text?.toString().orEmpty().trim()
         prefs.lastCustomerName = binding.etCustomerName.text?.toString().orEmpty().trim()
@@ -2585,7 +2594,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         uiDraftPrefs.edit()
             .putString(KEY_UI_RECEIPT_VEH, receiptVeh)
-            .putString(KEY_UI_LOOKUP_IMEI, lookupImei)
             .apply()
     }
 
@@ -2686,7 +2694,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             if (imei.isNotBlank()) {
                 withProgrammaticUpdate {
                     binding.etActImei.setText(imei.take(15))
-                    binding.etLookupImei.setText(imei)
                 }
             }
             logActivity(
@@ -2702,7 +2709,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             withProgrammaticUpdate {
                 if (result.imei.isNotBlank()) {
                     binding.etActImei.setText(result.imei.take(15))
-                    binding.etLookupImei.setText(result.imei)
                 }
                 if (result.actvCode.isNotBlank()) {
                     binding.etActvCode.setText(result.actvCode)
@@ -2981,7 +2987,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         private const val JS_BRIDGE_NAME = "AndroidBridge"
         private const val UI_DRAFT_PREFS_NAME = "vltd_ui_drafts"
         private const val KEY_UI_RECEIPT_VEH = "draft_receipt_veh"
-        private const val KEY_UI_LOOKUP_IMEI = "draft_lookup_imei"
         private const val KEEP_ALIVE_INTERVAL_MS = 4 * 60 * 1000L
         private const val AUTO_UPLOAD_TTL_MS = 5_000L
         private const val POPUP_CAPTURE_TIMEOUT_MS = 15_000L

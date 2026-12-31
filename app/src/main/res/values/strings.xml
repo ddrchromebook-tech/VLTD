@@ -32,14 +32,11 @@
     <string name="switch_auto_open_browser">Auto-open Browser on Save / OTP / Login</string>
 
     <!-- Section 1: Add New VLTD -->
-    <string name="section_gpsbull_details">GPSBull AI Details</string>
+    <string name="section_gpsbull_details">VLTD Device Details</string>
     <string name="btn_paste">Paste</string>
     <string name="btn_clear">Clear</string>
-    <string name="hint_lookup_imei">IMEI for GPSBull (+91 8796164767)</string>
-    <string name="btn_ask_bot">Ask Bot</string>
-    <string name="tip_gpsbull_bot">Tip: Tap Ask Bot to open GPSBull AI, copy the reply &amp; tap Paste.</string>
-    <string name="hint_raw_details">Paste *Details* ✓ block containing Vahan: GPSB4GA…</string>
-    <string name="hint_vahan_serial">Vahan Serial Number (auto-extracted)</string>
+    <string name="hint_vahan_serial">Vahan Serial Number* (enter directly or paste)</string>
+    <string name="hint_raw_details">Optional: Paste *Details* ✓ message block to auto-extract</string>
 
     <string name="section_vehicle_details">Vehicle Details</string>
     <string name="btn_old_vehicle">Old Vehicle</string>
@@ -51,7 +48,7 @@
     <string name="hint_select_rto">Select RTO* (38 Gujarat RTOs)</string>
 
     <string name="section_parsed_preview">Parsed Mapping Preview</string>
-    <string name="parsed_preview_placeholder">Maker    : TRIPPLE7BULL INNOVATIONS PVT LTD\nModel    : GPSBULL-4G\nProvider : Growspace\nSerial   : (paste details above)</string>
+    <string name="parsed_preview_placeholder">Maker    : TRIPPLE7BULL INNOVATIONS PVT LTD\nModel    : GPSBULL-4G\nProvider : Growspace\nSerial   : (enter serial or paste details above)</string>
     <string name="btn_start_add_vltd">Start Add VLTD → Get Details</string>
     <string name="btn_capture_screenshot">Capture Portal Error Screenshot</string>
 

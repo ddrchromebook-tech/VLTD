@@ -329,52 +329,29 @@
                                             android:text="@string/btn_clear" />
                                     </LinearLayout>
 
-                                    <LinearLayout
+                                    <com.google.android.material.textfield.TextInputLayout
+                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="4dp"
-                                        android:gravity="center_vertical"
-                                        android:orientation="horizontal">
+                                        android:hint="@string/hint_vahan_serial">
 
-                                        <com.google.android.material.textfield.TextInputLayout
-                                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                                            android:layout_width="0dp"
+                                        <com.google.android.material.textfield.TextInputEditText
+                                            android:id="@+id/etVahanSerial"
+                                            android:layout_width="match_parent"
                                             android:layout_height="wrap_content"
-                                            android:layout_weight="1"
-                                            android:hint="@string/hint_lookup_imei">
-
-                                            <com.google.android.material.textfield.TextInputEditText
-                                                android:id="@+id/etLookupImei"
-                                                android:layout_width="match_parent"
-                                                android:layout_height="wrap_content"
-                                                android:inputType="number"
-                                                android:maxLength="22"
-                                                android:singleLine="true"
-                                                android:textSize="13sp" />
-                                        </com.google.android.material.textfield.TextInputLayout>
-
-                                        <com.google.android.material.button.MaterialButton
-                                            android:id="@+id/btnFetchGpsBull"
-                                            android:layout_width="wrap_content"
-                                            android:layout_height="wrap_content"
-                                            android:layout_marginStart="8dp"
-                                            android:minHeight="48dp"
-                                            android:text="@string/btn_ask_bot" />
-                                    </LinearLayout>
-
-                                    <TextView
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="6dp"
-                                        android:layout_marginBottom="8dp"
-                                        android:text="@string/tip_gpsbull_bot"
-                                        android:textColor="@color/vltd_muted"
-                                        android:textSize="11sp" />
+                                            android:inputType="textCapCharacters"
+                                            android:maxLength="60"
+                                            android:singleLine="true"
+                                            android:textSize="14sp"
+                                            android:textStyle="bold" />
+                                    </com.google.android.material.textfield.TextInputLayout>
 
                                     <com.google.android.material.textfield.TextInputLayout
                                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
                                         android:hint="@string/hint_raw_details">
 
                                         <com.google.android.material.textfield.TextInputEditText
@@ -384,27 +361,9 @@
                                             android:gravity="top|start"
                                             android:inputType="textMultiLine"
                                             android:maxLength="50000"
-                                            android:maxLines="7"
-                                            android:minLines="4"
+                                            android:maxLines="6"
+                                            android:minLines="3"
                                             android:textSize="13sp" />
-                                    </com.google.android.material.textfield.TextInputLayout>
-
-                                    <com.google.android.material.textfield.TextInputLayout
-                                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                                        android:layout_width="match_parent"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:hint="@string/hint_vahan_serial">
-
-                                        <com.google.android.material.textfield.TextInputEditText
-                                            android:id="@+id/etVahanSerial"
-                                            android:layout_width="match_parent"
-                                            android:layout_height="wrap_content"
-                                            android:inputType="textCapCharacters"
-                                            android:maxLength="30"
-                                            android:singleLine="true"
-                                            android:textSize="14sp"
-                                            android:textStyle="bold" />
                                     </com.google.android.material.textfield.TextInputLayout>
                                 </LinearLayout>
                             </LinearLayout>

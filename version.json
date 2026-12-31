@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.2",
-  "title": "VLTD Automation v1.2.2",
-  "changelog": "- Fixed blocking Parivahan 'httpError: status: 502' alert popups (plus 503, 504, 500, 408, 429, status 0, emptyResponse, malformedXML & ViewExpiredException) via jsf.ajax.addOnError + PrimeFaces/XHR hooks + non-blocking WebChromeClient.onJsAlert\n- Automatically clears stuck PrimeFaces BlockUI overlays & wedged AJAX queues after transient Parivahan glitches\n- Strips Android WebView '; wv' & 'Version/4.0' User-Agent tokens and auto-retries broken banner/static images (without touching CAPTCHA)\n- Added automatic transient retry with exponential backoff across WebView main-frame loads, AutomationEngine AJAX steps, Fitment Receipt downloads, and GitHub update checks\n- Rotates stale HAProxy SERVERID* sticky cookies on unauthenticated login/502 retries (preserving logged-in JSESSIONID) and stops keep-alive from falsely flagging 5xx glitches as session expiry",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.2/VLTD-Automation-v1.2.2.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.2"
+  "versionCode": 6,
+  "versionName": "1.2.3",
+  "title": "VLTD Automation v1.2.3",
+  "changelog": "- Removed WhatsApp Ask Bot IMEI lookup row from Add VLTD screen for a cleaner, faster form\n- Moved Vahan Serial Number input to the top so you can directly type or paste a Vahan Serial Number without needing a full *Details* message block\n- Smart Paste button handles both full *Details* blocks and standalone Vahan Serial Numbers cleanly, auto-cleaning spaces/prefixes and keeping Parsed Mapping Preview accurate",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.3/VLTD-Automation-v1.2.3.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.3"
 }

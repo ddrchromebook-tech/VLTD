@@ -48,7 +48,7 @@ object WhatsAppDetailsParser {
         pattern = """(?i)\bactivation[ \t]+(?:code|pin|otp)[ \t]*[:=\-]?[ \t]*(\d{6})\b"""
     )
 
-    private val BARE_SINGLE_TOKEN_REGEX = Regex("^[A-Za-z0-9]{10,30}$")
+    private val BARE_SINGLE_TOKEN_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9\\-_]{5,29}$")
     private val BARE_IMEI_REGEX = Regex("^[0-9]{15}$")
     private val BARE_ICCID_REGEX = Regex("^89[0-9]{16,20}[A-Fa-f]?$")
 
@@ -61,15 +61,20 @@ object WhatsAppDetailsParser {
         val text = normalize(raw)
         if (text.isEmpty()) return ParsedDeviceDetails()
 
+        val isSingleLine = !text.contains('\n') && !text.contains('\r')
+        val compactSingleLine = if (isSingleLine) text.replace(Regex("\\s+"), "") else ""
+
         val isBareImei = BARE_IMEI_REGEX.matches(text)
         val isBareIccid = BARE_ICCID_REGEX.matches(text)
-        val isBareAlphaSerial = BARE_SINGLE_TOKEN_REGEX.matches(text) &&
-            text.any { it in 'A'..'Z' || it in 'a'..'z' } &&
-            !isBareIccid
+        val isBareAlphaSerial = isSingleLine &&
+            BARE_SINGLE_TOKEN_REGEX.matches(compactSingleLine) &&
+            compactSingleLine.any { it in 'A'..'Z' || it in 'a'..'z' } &&
+            !BARE_ICCID_REGEX.matches(compactSingleLine) &&
+            !BARE_IMEI_REGEX.matches(compactSingleLine)
 
         val vahan = VAHAN_LABEL_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
             ?: GPSBULL_SERIAL_FALLBACK_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
-            ?: if (isBareAlphaSerial) text.uppercase() else ""
+            ?: if (isBareAlphaSerial) compactSingleLine.uppercase() else ""
 
         val imei = IMEI_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
             ?: if (isBareImei) text else ""
@@ -97,6 +102,21 @@ object WhatsAppDetailsParser {
             ?: ACTV_CODE_FALLBACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)
             ?: ACTV_CODE_LABEL_FALLBACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)
             ?: ""
+    }
+
+    /**
+     * Normalizes a directly typed or pasted Vahan Serial Number.
+     * If the user pasted a labeled line ("Vahan: GPSB4GA...") or full *Details* block into the
+     * serial field, extracts the serial cleanly; otherwise strips whitespace/invisible chars and uppercases.
+     */
+    fun normalizeDirectVahanSerial(raw: String): String {
+        val text = normalize(raw)
+        if (text.isEmpty()) return ""
+        if (text.contains('\n') || text.contains('\r') || text.contains(':') || text.contains('=')) {
+            val extracted = parseDeviceMessage(text).vahanSerial
+            if (extracted.isNotBlank()) return extracted
+        }
+        return text.replace(Regex("\\s+"), "").uppercase()
     }
 
     fun sanitizeForFilename(input: String): String {

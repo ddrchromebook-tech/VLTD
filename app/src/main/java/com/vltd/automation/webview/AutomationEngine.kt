@@ -14,6 +14,7 @@ import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
 import com.vltd.automation.storage.LocalMediaStorage
+import com.vltd.automation.util.NetworkResilience
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,12 @@ class AutomationEngine(
         val contentDisposition: String? = null
     )
 
+    private data class AjaxTransportError(
+        val statusCode: Int,
+        val message: String,
+        val timestampMs: Long
+    )
+
     @Volatile
     private var pendingVahanNav: PendingNavigation? = null
 
@@ -88,6 +95,12 @@ class AutomationEngine(
 
     @Volatile
     private var lastActivationPanelMissing: Boolean = false
+
+    @Volatile
+    private var lastTransientActivationError: Boolean = false
+
+    @Volatile
+    private var lastVahanAjaxError: AjaxTransportError? = null
 
     fun notifyPageStarted(portal: PortalTab, url: String) {
         if (url.isBlank() || url.equals("about:blank", ignoreCase = true)) return
@@ -111,6 +124,49 @@ class AutomationEngine(
     fun notifyPageError(portal: PortalTab, description: String) {
         val nav = if (portal == PortalTab.VAHAN) pendingVahanNav else pendingGpsBullNav
         nav?.deferred?.complete(NavResult.Error(description.ifBlank { "Page load failed" }))
+    }
+
+    fun notifyVahanAjaxError(statusCode: Int, message: String) {
+        lastVahanAjaxError = AjaxTransportError(
+            statusCode = statusCode,
+            message = message,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun clearVahanAjaxError() {
+        lastVahanAjaxError = null
+    }
+
+    private fun consumeTransientAjaxError(sinceMs: Long): AjaxTransportError? {
+        val err = lastVahanAjaxError ?: return null
+        if (err.timestampMs < sinceMs - 500L) return null
+        if (!NetworkResilience.isTransientHttpStatus(err.statusCode) &&
+            !NetworkResilience.isTransientErrorMessage(err.message)
+        ) {
+            return null
+        }
+        lastVahanAjaxError = null
+        return err
+    }
+
+    private suspend fun recoverIfTransientAjaxError(
+        stepStartMs: Long,
+        stepLabel: String,
+        attempt: Int,
+        maxAttempts: Int = MAX_AJAX_STEP_ATTEMPTS
+    ): Boolean {
+        val err = consumeTransientAjaxError(stepStartMs) ?: return false
+        evalJs(vahanWebView, AutomationScripts.recoverFromVahanAjaxErrorJs())
+        if (attempt + 1 >= maxAttempts) return false
+        val friendly = NetworkResilience.friendlyTransportErrorMessage(err.statusCode, err.message)
+        listener.onStatus(
+            "$stepLabel: $friendly — retrying (${attempt + 2}/$maxAttempts)...",
+            BannerSeverity.RUNNING,
+            isRunning = true
+        )
+        delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_500L))
+        return true
     }
 
     /**
@@ -172,32 +228,74 @@ class AutomationEngine(
         targetUrl: String,
         timeoutMs: Long = 20_000L
     ): NavResult {
-        val nav = PendingNavigation(targetUrl, CompletableDeferred())
-        withContext(Dispatchers.Main) {
-            if (portal == PortalTab.VAHAN) {
-                pendingVahanNav?.deferred?.cancel()
-                pendingVahanNav = nav
-            } else {
-                pendingGpsBullNav?.deferred?.cancel()
-                pendingGpsBullNav = nav
+        var lastError: NavResult.Error? = null
+        for (attempt in 0 until MAX_NAV_ATTEMPTS) {
+            currentCoroutineContext().ensureActive()
+            val nav = PendingNavigation(targetUrl, CompletableDeferred())
+            withContext(Dispatchers.Main) {
+                if (portal == PortalTab.VAHAN) {
+                    pendingVahanNav?.deferred?.cancel()
+                    pendingVahanNav = nav
+                } else {
+                    pendingGpsBullNav?.deferred?.cancel()
+                    pendingGpsBullNav = nav
+                }
+                webView.loadUrl(targetUrl)
             }
-            webView.loadUrl(targetUrl)
-        }
-        return try {
-            val result = withTimeoutOrNull(timeoutMs) { nav.deferred.await() }
-                ?: NavResult.Loaded(currentUrl(webView))
+            val result = try {
+                val res = withTimeoutOrNull(timeoutMs) { nav.deferred.await() }
+                    ?: NavResult.Loaded(currentUrl(webView))
+                if (res is NavResult.Loaded) {
+                    delay(300)
+                    if (portal == PortalTab.VAHAN) lastVahanActivityMs = System.currentTimeMillis()
+                }
+                res
+            } finally {
+                if (portal == PortalTab.VAHAN) {
+                    if (pendingVahanNav === nav) pendingVahanNav = null
+                } else {
+                    if (pendingGpsBullNav === nav) pendingGpsBullNav = null
+                }
+            }
+
             if (result is NavResult.Loaded) {
-                delay(300)
-                if (portal == PortalTab.VAHAN) lastVahanActivityMs = System.currentTimeMillis()
+                if (portal == PortalTab.VAHAN && UrlValidator.isTrustedVahanUrl(result.url)) {
+                    val proxyCheckRaw = evalJs(vahanWebView, AutomationScripts.detectProxyErrorPageJs())
+                    val proxyCheck = runCatching { JSONObject(proxyCheckRaw) }.getOrNull()
+                    if (proxyCheck?.optBoolean("isProxyError") == true) {
+                        val code = proxyCheck.optInt("code", 502)
+                        val title = proxyCheck.optString("title").ifBlank { "HTTP $code" }
+                        lastError = NavResult.Error("HTTP $code ($title)")
+                        if (attempt + 1 < MAX_NAV_ATTEMPTS) {
+                            listener.onStatus(
+                                "Parivahan returned HTTP $code — retrying (${attempt + 2}/$MAX_NAV_ATTEMPTS)...",
+                                BannerSeverity.RUNNING,
+                                isRunning = true
+                            )
+                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_500L))
+                            continue
+                        }
+                        return lastError
+                    }
+                    evalJs(vahanWebView, AutomationScripts.installVahanResilienceHookJs())
+                }
+                return result
             }
-            result
-        } finally {
-            if (portal == PortalTab.VAHAN) {
-                if (pendingVahanNav === nav) pendingVahanNav = null
-            } else {
-                if (pendingGpsBullNav === nav) pendingGpsBullNav = null
+
+            val err = result as NavResult.Error
+            lastError = err
+            if (NetworkResilience.isTransientErrorMessage(err.reason) && attempt + 1 < MAX_NAV_ATTEMPTS) {
+                listener.onStatus(
+                    "${portal.name} temporary error (${err.reason}) — retrying (${attempt + 2}/$MAX_NAV_ATTEMPTS)...",
+                    BannerSeverity.RUNNING,
+                    isRunning = true
+                )
+                delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_500L))
+                continue
             }
+            return err
         }
+        return lastError ?: NavResult.Error("Page load failed after retries")
     }
 
     private suspend fun ensureVahanLoggedIn(): Boolean {
@@ -235,10 +333,20 @@ class AutomationEngine(
     }
 
     private suspend fun waitForVahanIdle(maxWaitMs: Long = 12_000L): Boolean {
-        val deadline = System.currentTimeMillis() + maxWaitMs
+        val waitStartMs = System.currentTimeMillis()
+        val deadline = waitStartMs + maxWaitMs
         var consecutiveIdle = 0
         while (System.currentTimeMillis() < deadline) {
             currentCoroutineContext().ensureActive()
+            val ajaxErr = lastVahanAjaxError
+            if (ajaxErr != null &&
+                ajaxErr.timestampMs >= waitStartMs - 600L &&
+                (NetworkResilience.isTransientHttpStatus(ajaxErr.statusCode) ||
+                    NetworkResilience.isTransientErrorMessage(ajaxErr.message))
+            ) {
+                evalJs(vahanWebView, AutomationScripts.recoverFromVahanAjaxErrorJs())
+                return false
+            }
             val raw = evalJs(vahanWebView, AutomationScripts.isVahanIdleJs())
             val obj = runCatching { JSONObject(raw) }.getOrNull()
             val url = obj?.optString("url").orEmpty()
@@ -349,7 +457,7 @@ class AutomationEngine(
         waitForVahanIdle(8_000L)
         if (handleExpiredDuringFlow()) return
 
-        // Step 1: Select ADD NEW VLTD radio (#rb:0)
+        // Step 1: Select ADD NEW VLTD radio (#rb:0) with transient 502/503/504 auto-retry
         listener.onStatus("2/7 Selecting ADD NEW VLTD...", BannerSeverity.RUNNING, true)
         if (!waitForElement("rb:0", maxWaitMs = 8_000L, visibleOnly = false) &&
             !waitForElement("kit_maker", maxWaitMs = 2_000L, visibleOnly = true)
@@ -357,97 +465,143 @@ class AutomationEngine(
             failWithScreenshot(input.vahanSerial, "ADD NEW VLTD radio button (#rb:0) did not load.")
             return
         }
-        val radioRes = evalJs(vahanWebView, AutomationScripts.selectAddNewVltdRadioJs())
-        if (radioRes == "NOT_FOUND") {
-            failWithScreenshot(input.vahanSerial, "ADD NEW VLTD radio button not found on page.")
-            return
-        }
-        if (radioRes == "CLICKED") delay(250)
-        if (!waitForElement("kit_maker", visibleOnly = true) || !waitForVahanIdle()) {
+        var radioReady = false
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val radioRes = evalJs(vahanWebView, AutomationScripts.selectAddNewVltdRadioJs())
+            if (radioRes == "NOT_FOUND") {
+                failWithScreenshot(input.vahanSerial, "ADD NEW VLTD radio button not found on page.")
+                return
+            }
+            if (radioRes == "CLICKED") delay(250)
+            if (waitForElement("kit_maker", visibleOnly = true) && waitForVahanIdle()) {
+                radioReady = true
+                break
+            }
             if (handleExpiredDuringFlow()) return
+            if (!recoverIfTransientAjaxError(stepStartMs, "Select ADD NEW VLTD", attempt)) break
+        }
+        if (!radioReady) {
             failWithScreenshot(input.vahanSerial, "VLTD Maker form did not load after selecting ADD NEW VLTD.")
             return
         }
 
         // Step 2: Select VLTD Maker = TRIPPLE7BULL INNOVATIONS PVT LTD (150)
         listener.onStatus("3/7 Selecting Maker: TRIPPLE7BULL...", BannerSeverity.RUNNING, true)
-        val makerRes = evalJs(
-            vahanWebView,
-            AutomationScripts.selectPfOneMenuJs(
-                "widget_kit_maker",
-                "kit_maker_input",
-                VahanConstants.MAKER_TRIPPLE7BULL_CODE,
-                VahanConstants.MAKER_TRIPPLE7BULL_LABEL
+        var makerReady = false
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val makerRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPfOneMenuJs(
+                    "widget_kit_maker",
+                    "kit_maker_input",
+                    VahanConstants.MAKER_TRIPPLE7BULL_CODE,
+                    VahanConstants.MAKER_TRIPPLE7BULL_LABEL,
+                    forceTrigger = attempt > 0
+                )
             )
-        )
-        if (!makerRes.startsWith("OK")) {
-            failWithScreenshot(input.vahanSerial, "Could not select Maker TRIPPLE7BULL ($makerRes).")
-            return
-        }
-        if (makerRes != "OK_ALREADY") delay(250)
-        if (!waitForSelectOption(
-                "kit_alloted_model_input",
-                VahanConstants.MODEL_GPSBULL_4G_CODE,
-                fallbackLabel = VahanConstants.MODEL_GPSBULL_4G_LABEL
-            ) || !waitForVahanIdle()
-        ) {
+            if (!makerRes.startsWith("OK")) {
+                failWithScreenshot(input.vahanSerial, "Could not select Maker TRIPPLE7BULL ($makerRes).")
+                return
+            }
+            if (makerRes != "OK_ALREADY") delay(250)
+            if (waitForSelectOption(
+                    "kit_alloted_model_input",
+                    VahanConstants.MODEL_GPSBULL_4G_CODE,
+                    fallbackLabel = VahanConstants.MODEL_GPSBULL_4G_LABEL
+                ) && waitForVahanIdle()
+            ) {
+                makerReady = true
+                break
+            }
             if (handleExpiredDuringFlow()) return
+            if (!recoverIfTransientAjaxError(stepStartMs, "Load GPSBULL-4G Model", attempt)) break
+        }
+        if (!makerReady) {
             failWithScreenshot(input.vahanSerial, "Model GPSBULL-4G did not load after selecting Maker.")
             return
         }
 
         // Step 3: Select VLTD Model = GPSBULL-4G (GPSB4GA)
         listener.onStatus("4/7 Selecting Model: GPSBULL-4G...", BannerSeverity.RUNNING, true)
-        val modelRes = evalJs(
-            vahanWebView,
-            AutomationScripts.selectPfOneMenuJs(
-                "widget_kit_alloted_model",
-                "kit_alloted_model_input",
-                VahanConstants.MODEL_GPSBULL_4G_CODE,
-                VahanConstants.MODEL_GPSBULL_4G_LABEL
+        var modelReady = false
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val modelRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPfOneMenuJs(
+                    "widget_kit_alloted_model",
+                    "kit_alloted_model_input",
+                    VahanConstants.MODEL_GPSBULL_4G_CODE,
+                    VahanConstants.MODEL_GPSBULL_4G_LABEL,
+                    forceTrigger = attempt > 0
+                )
             )
-        )
-        if (!modelRes.startsWith("OK")) {
-            failWithScreenshot(input.vahanSerial, "Could not select Model GPSBULL-4G ($modelRes).")
-            return
-        }
-        if (modelRes != "OK_ALREADY") delay(250)
-        // Selecting GPSBULL-4G swaps #serialNo dropdown -> #txt_SrNo text input
-        if (!waitForElement("txt_SrNo", visibleOnly = true) || !waitForVahanIdle()) {
+            if (!modelRes.startsWith("OK")) {
+                failWithScreenshot(input.vahanSerial, "Could not select Model GPSBULL-4G ($modelRes).")
+                return
+            }
+            if (modelRes != "OK_ALREADY") delay(250)
+            // Selecting GPSBULL-4G swaps #serialNo dropdown -> #txt_SrNo text input
+            if (waitForElement("txt_SrNo", visibleOnly = true) && waitForVahanIdle()) {
+                modelReady = true
+                break
+            }
             if (handleExpiredDuringFlow()) return
+            if (!recoverIfTransientAjaxError(stepStartMs, "Load Serial Input", attempt)) break
+        }
+        if (!modelReady) {
             failWithScreenshot(input.vahanSerial, "VLTD Serial text input (#txt_SrNo) did not render.")
             return
         }
 
         // Step 4: Fill VLTD Serial Number & verify IMEI + ICC ID auto-population
         listener.onStatus("5/7 Filling Serial & verifying IMEI / ICC ID...", BannerSeverity.RUNNING, true)
-        val srRes = evalJs(vahanWebView, AutomationScripts.fillVltdSerialAndTriggerJs(input.vahanSerial))
-        if (srRes != "TRIGGERED") {
-            failWithScreenshot(input.vahanSerial, "Could not type serial into #txt_SrNo.")
-            return
-        }
-
-        delay(450)
-        if (!waitForVahanIdle(12_000L) && handleExpiredDuringFlow()) return
-
         var imei = ""
         var iccid = ""
         var errList = emptyList<String>()
         var warnList = emptyList<String>()
-        val verifyDeadline = System.currentTimeMillis() + 9_000L
-        while (System.currentTimeMillis() < verifyDeadline) {
-            currentCoroutineContext().ensureActive()
-            val checkRaw = evalJs(vahanWebView, AutomationScripts.readImeiIccidAndErrorsJs())
-            val obj = runCatching { JSONObject(checkRaw) }.getOrNull()
-            imei = obj?.optString("imei").orEmpty()
-            iccid = obj?.optString("iccid").orEmpty()
-            errList = jsonArrayToList(obj?.optJSONArray("errors"))
-            warnList = jsonArrayToList(obj?.optJSONArray("warnings"))
-            if (imei.isNotBlank() && iccid.isNotBlank() && errList.isEmpty()) {
-                break
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val srRes = evalJs(vahanWebView, AutomationScripts.fillVltdSerialAndTriggerJs(input.vahanSerial))
+            if (srRes != "TRIGGERED") {
+                failWithScreenshot(input.vahanSerial, "Could not type serial into #txt_SrNo.")
+                return
             }
-            if (errList.isNotEmpty()) break
-            delay(400)
+
+            delay(450)
+            if (!waitForVahanIdle(12_000L) && handleExpiredDuringFlow()) return
+
+            imei = ""
+            iccid = ""
+            errList = emptyList()
+            warnList = emptyList()
+            val verifyDeadline = System.currentTimeMillis() + 9_000L
+            while (System.currentTimeMillis() < verifyDeadline) {
+                currentCoroutineContext().ensureActive()
+                val checkRaw = evalJs(vahanWebView, AutomationScripts.readImeiIccidAndErrorsJs())
+                val obj = runCatching { JSONObject(checkRaw) }.getOrNull()
+                imei = obj?.optString("imei").orEmpty()
+                iccid = obj?.optString("iccid").orEmpty()
+                errList = jsonArrayToList(obj?.optJSONArray("errors"))
+                warnList = jsonArrayToList(obj?.optJSONArray("warnings"))
+                if (imei.isNotBlank() && iccid.isNotBlank() && errList.isEmpty()) {
+                    break
+                }
+                if (errList.isNotEmpty()) break
+                val transientNow = lastVahanAjaxError
+                if (transientNow != null && transientNow.timestampMs >= stepStartMs - 500L) break
+                delay(400)
+            }
+
+            if (imei.isNotBlank() && iccid.isNotBlank() && errList.isEmpty()) break
+            if (errList.isNotEmpty()) break // Business/validation error from Vahan — never retry
+            if (!recoverIfTransientAjaxError(stepStartMs, "Verify Serial IMEI/ICCID", attempt)) break
         }
 
         if (errList.isNotEmpty() || imei.isBlank() || iccid.isBlank()) {
@@ -464,33 +618,49 @@ class AutomationEngine(
 
         // Step 5: Select Service Provider = Growspace (value="27") in SelectCheckboxMenu
         listener.onStatus("6/7 Selecting Service Provider: Growspace...", BannerSeverity.RUNNING, true)
-        val spRes = evalJs(
-            vahanWebView,
-            AutomationScripts.selectGrowspaceServiceProviderJs(VahanConstants.PROVIDER_GROWSPACE_CODE)
-        )
-        if (!spRes.startsWith("OK")) {
-            failWithScreenshot(input.vahanSerial, "Could not select Growspace service provider ($spRes).")
-            return
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val spRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectGrowspaceServiceProviderJs(
+                    VahanConstants.PROVIDER_GROWSPACE_CODE,
+                    forceTrigger = attempt > 0
+                )
+            )
+            if (!spRes.startsWith("OK")) {
+                failWithScreenshot(input.vahanSerial, "Could not select Growspace service provider ($spRes).")
+                return
+            }
+            delay(250)
+            if (waitForVahanIdle(8_000L)) break
+            if (handleExpiredDuringFlow()) return
+            if (!recoverIfTransientAjaxError(stepStartMs, "Select Growspace", attempt)) break
         }
-        delay(250)
-        if (!waitForVahanIdle(8_000L) && handleExpiredDuringFlow()) return
 
         // Step 6: Fill Vehicle Details
         listener.onStatus("7/7 Filling Vehicle Details...", BannerSeverity.RUNNING, true)
-        val regTypeRes = evalJs(
-            vahanWebView,
-            AutomationScripts.selectPfOneMenuJs(
-                "widget_reg_type",
-                "reg_type_input",
-                input.regType.vahanCode
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val regTypeRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPfOneMenuJs(
+                    "widget_reg_type",
+                    "reg_type_input",
+                    input.regType.vahanCode,
+                    forceTrigger = attempt > 0
+                )
             )
-        )
-        if (!regTypeRes.startsWith("OK")) {
-            failWithScreenshot(input.vahanSerial, "Could not select Registration Type ($regTypeRes).")
-            return
+            if (!regTypeRes.startsWith("OK")) {
+                failWithScreenshot(input.vahanSerial, "Could not select Registration Type ($regTypeRes).")
+                return
+            }
+            if (regTypeRes != "OK_ALREADY") delay(250)
+            if (waitForVahanIdle(10_000L)) break
+            if (handleExpiredDuringFlow()) return
+            if (!recoverIfTransientAjaxError(stepStartMs, "Select Registration Type", attempt)) break
         }
-        if (regTypeRes != "OK_ALREADY") delay(250)
-        if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return
 
         var readyForGetDetails = true
         when (input.regType) {
@@ -519,24 +689,36 @@ class AutomationEngine(
                 }
                 val cleanChassis = input.chassisNo.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
                 if (cleanChassis.isNotBlank()) {
-                    evalJs(
-                        vahanWebView,
-                        AutomationScripts.fillTextInputJs("temp_reg_no", cleanChassis, fireBlur = true, stripNonAlnum = true)
-                    )
-                    delay(350)
-                    if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return
+                    for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+                        clearVahanAjaxError()
+                        val stepStartMs = System.currentTimeMillis()
+                        evalJs(
+                            vahanWebView,
+                            AutomationScripts.fillTextInputJs("temp_reg_no", cleanChassis, fireBlur = true, stripNonAlnum = true)
+                        )
+                        delay(350)
+                        if (waitForVahanIdle(10_000L)) break
+                        if (handleExpiredDuringFlow()) return
+                        if (!recoverIfTransientAjaxError(stepStartMs, "Validate Chassis No", attempt)) break
+                    }
                 } else {
                     readyForGetDetails = false
                 }
 
                 val cleanEng5 = input.engineLast5.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
                 if (cleanEng5.isNotBlank()) {
-                    evalJs(
-                        vahanWebView,
-                        AutomationScripts.fillTextInputJs("temp_eng_no", cleanEng5, fireBlur = true, stripNonAlnum = true)
-                    )
-                    delay(350)
-                    if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return
+                    for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+                        clearVahanAjaxError()
+                        val stepStartMs = System.currentTimeMillis()
+                        evalJs(
+                            vahanWebView,
+                            AutomationScripts.fillTextInputJs("temp_eng_no", cleanEng5, fireBlur = true, stripNonAlnum = true)
+                        )
+                        delay(350)
+                        if (waitForVahanIdle(10_000L)) break
+                        if (handleExpiredDuringFlow()) return
+                        if (!recoverIfTransientAjaxError(stepStartMs, "Validate Engine Last 5", attempt)) break
+                    }
                 } else {
                     readyForGetDetails = false
                 }
@@ -544,16 +726,32 @@ class AutomationEngine(
                 // Always auto-select State (default Gujarat "GJ") with label fallback (e.g. TG/TS, OR/OD)
                 val stateCode = input.stateCode.ifBlank { VahanConstants.DEFAULT_VAHAN_STATE_CODE }
                 val stateLabel = VahanConstants.findStateLabel(stateCode)
-                val stateRes = evalJs(
-                    vahanWebView,
-                    AutomationScripts.selectPfOneMenuJs("widget_stateCd", "stateCd_input", stateCode, stateLabel)
-                )
-                if (!stateRes.startsWith("OK")) {
+                var stateOk = false
+                for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+                    clearVahanAjaxError()
+                    val stepStartMs = System.currentTimeMillis()
+                    val stateRes = evalJs(
+                        vahanWebView,
+                        AutomationScripts.selectPfOneMenuJs(
+                            "widget_stateCd",
+                            "stateCd_input",
+                            stateCode,
+                            stateLabel,
+                            forceTrigger = attempt > 0
+                        )
+                    )
+                    if (!stateRes.startsWith("OK")) break
+                    if (stateRes != "OK_ALREADY") delay(350)
+                    if (waitForVahanIdle(10_000L)) {
+                        stateOk = true
+                        break
+                    }
+                    if (handleExpiredDuringFlow()) return
+                    if (!recoverIfTransientAjaxError(stepStartMs, "Load State RTOs", attempt)) break
+                }
+                if (!stateOk) {
                     readyForGetDetails = false
                 } else {
-                    if (stateRes != "OK_ALREADY") delay(350)
-                    if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return
-
                     if (input.rtoCode.isNotBlank()) {
                         if (waitForSelectOption("offCd_input", input.rtoCode, 6_000L)) {
                             val rtoRes = evalJs(
@@ -585,22 +783,33 @@ class AutomationEngine(
             return
         }
 
-        // Step 7: Click Get Details -> Pause cleanly for manual Save / Close / OTP
+        // Step 7: Click Get Details -> Pause cleanly for manual Save / Close / OTP (auto-retry on transient 502/503/504)
         listener.onStatus("Clicking Get Details...", BannerSeverity.RUNNING, true)
-        val clickRes = evalJs(vahanWebView, AutomationScripts.clickGetDetailsButtonJs())
-        if (clickRes != "CLICKED") {
-            failWithScreenshot(input.vahanSerial, "Get Details button not found ($clickRes).")
-            return
-        }
-        delay(500)
-        if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return
+        var otpOpen = false
+        var saveOpen = false
+        var postErrors = emptyList<String>()
+        var postWarnings = emptyList<String>()
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val clickRes = evalJs(vahanWebView, AutomationScripts.clickGetDetailsButtonJs())
+            if (clickRes != "CLICKED") {
+                failWithScreenshot(input.vahanSerial, "Get Details button not found ($clickRes).")
+                return
+            }
+            delay(500)
+            if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return
 
-        val postRaw = evalJs(vahanWebView, AutomationScripts.checkPostGetDetailsStateJs())
-        val postObj = runCatching { JSONObject(postRaw) }.getOrNull()
-        val otpOpen = postObj?.optBoolean("otpDlgOpen") == true
-        val saveOpen = postObj?.optBoolean("saveDlgOpen") == true
-        val postErrors = jsonArrayToList(postObj?.optJSONArray("errors"))
-        val postWarnings = jsonArrayToList(postObj?.optJSONArray("warnings"))
+            val postRaw = evalJs(vahanWebView, AutomationScripts.checkPostGetDetailsStateJs())
+            val postObj = runCatching { JSONObject(postRaw) }.getOrNull()
+            otpOpen = postObj?.optBoolean("otpDlgOpen") == true
+            saveOpen = postObj?.optBoolean("saveDlgOpen") == true
+            postErrors = jsonArrayToList(postObj?.optJSONArray("errors"))
+            postWarnings = jsonArrayToList(postObj?.optJSONArray("warnings"))
+
+            if (otpOpen || saveOpen || postErrors.isNotEmpty() || postWarnings.isNotEmpty()) break
+            if (!recoverIfTransientAjaxError(stepStartMs, "Get Details", attempt)) break
+        }
 
         // If Save/OTP dialog opened cleanly, do NOT abort on non-fatal warning banners!
         if (!otpOpen && !saveOpen && (postErrors.isNotEmpty() || postWarnings.isNotEmpty())) {
@@ -645,6 +854,7 @@ class AutomationEngine(
         keepRunning: Boolean = false
     ): ActivationStatusResult? {
         lastActivationPanelMissing = false
+        lastTransientActivationError = false
         listener.onSwitchPortal(PortalTab.VAHAN)
         if (!ensureVahanLoggedIn()) return null
 
@@ -674,7 +884,12 @@ class AutomationEngine(
                 listener.onStatus("Opening VLTD Activation page...", BannerSeverity.RUNNING, true)
                 val nav = navigateAndWait(vahanWebView, PortalTab.VAHAN, VahanConstants.VAHAN_ACTIVATION_URL)
                 if (nav is NavResult.Error) {
-                    listener.onStatus("Failed to load VLTD Activation page: ${nav.reason}", BannerSeverity.ERROR, false)
+                    if (NetworkResilience.isTransientErrorMessage(nav.reason)) {
+                        lastTransientActivationError = true
+                    }
+                    if (!keepRunning || !lastTransientActivationError) {
+                        listener.onStatus("Failed to load VLTD Activation page: ${nav.reason}", BannerSeverity.ERROR, false)
+                    }
                     return null
                 }
                 val landed = (nav as NavResult.Loaded).url
@@ -690,18 +905,33 @@ class AutomationEngine(
         }
 
         listener.onStatus("Refreshing Activation Status for $targetVeh...", BannerSeverity.RUNNING, true)
-        val clickRes = evalJs(
-            vahanWebView,
-            AutomationScripts.clickViewActivationStatusJs(allowDialogRefresh = fastRefresh)
-        )
-        if (clickRes == "NO_BUTTON") {
-            listener.onStatus("View Activation Status button not found yet.", BannerSeverity.WARNING, false)
-            return null
-        }
-        delay(500)
-        if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return null
+        var result: ActivationStatusResult? = null
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val clickRes = evalJs(
+                vahanWebView,
+                AutomationScripts.clickViewActivationStatusJs(allowDialogRefresh = fastRefresh)
+            )
+            if (clickRes == "NO_BUTTON") {
+                listener.onStatus("View Activation Status button not found yet.", BannerSeverity.WARNING, false)
+                return null
+            }
+            delay(500)
+            if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return null
 
-        val result = scrapeCurrentActivation()
+            val hadTransient = lastVahanAjaxError?.let { it.timestampMs >= stepStartMs - 500L } == true
+            if (hadTransient) {
+                if (recoverIfTransientAjaxError(stepStartMs, "Refresh Activation Status", attempt)) {
+                    continue
+                }
+                lastTransientActivationError = true
+            }
+            result = scrapeCurrentActivation()
+            if (result != null) break
+            if (!recoverIfTransientAjaxError(stepStartMs, "Refresh Activation Status", attempt)) break
+        }
+
         if (result != null) {
             listener.onActivationStatusUpdated(result)
             if (!keepRunning) {
@@ -742,29 +972,54 @@ class AutomationEngine(
         allowReloadOnNotFound: Boolean
     ): Boolean {
         listener.onStatus("Selecting Pending vehicles...", BannerSeverity.RUNNING, true)
-        val statusRes = evalJs(vahanWebView, AutomationScripts.selectPendingStatusAndCheckReg1Js())
-        if (statusRes == "NO_REG") {
-            listener.onStatus("Status dropdown not found on VLTD Activation page.", BannerSeverity.ERROR, false)
-            return false
-        }
-        if (statusRes == "TRIGGERED") {
-            delay(350)
-            if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return false
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val statusRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPendingStatusAndCheckReg1Js(forceReload = attempt > 0)
+            )
+            if (statusRes == "NO_REG") {
+                listener.onStatus("Status dropdown not found on VLTD Activation page.", BannerSeverity.ERROR, false)
+                return false
+            }
+            if (statusRes == "TRIGGERED") {
+                delay(350)
+                if (!waitForVahanIdle(15_000L) && handleExpiredDuringFlow()) return false
+            }
+            if (!recoverIfTransientAjaxError(stepStartMs, "Load Pending Vehicles", attempt)) break
         }
 
         listener.onStatus("Selecting vehicle $targetVeh...", BannerSeverity.RUNNING, true)
-        val selRaw = evalJs(
-            vahanWebView,
-            AutomationScripts.selectVehicleInDropdownByPrefixJs("widget_reg1", "reg1_input", targetVeh)
-        )
-        val selObj = runCatching { JSONObject(selRaw) }.getOrNull()
-        return when (selObj?.optString("status")) {
-            "SELECTED" -> {
+        var selRaw = ""
+        var selObj: JSONObject? = null
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            selRaw = evalJs(
+                vahanWebView,
+                AutomationScripts.selectVehicleInDropdownByPrefixJs(
+                    "widget_reg1",
+                    "reg1_input",
+                    targetVeh,
+                    forceTrigger = attempt > 0
+                )
+            )
+            selObj = runCatching { JSONObject(selRaw) }.getOrNull()
+            val status = selObj?.optString("status")
+            if (status == "SELECTED") {
                 delay(400)
                 if (!waitForVahanIdle(12_000L) && handleExpiredDuringFlow()) return false
-                true
+                if (!recoverIfTransientAjaxError(stepStartMs, "Select Vehicle $targetVeh", attempt)) {
+                    return true
+                }
+                continue
             }
-            "ALREADY_SELECTED" -> true
+            if (status == "ALREADY_SELECTED") return true
+            break
+        }
+        return when (selObj?.optString("status")) {
+            "SELECTED", "ALREADY_SELECTED" -> true
             "VEHICLE_NOT_FOUND" -> {
                 if (allowReloadOnNotFound) {
                     // Dropdown may be stale from an earlier visit; reload vltdactivation.xhtml once to refresh
@@ -821,18 +1076,23 @@ class AutomationEngine(
                 currentCoroutineContext().ensureActive()
                 val res = checkActivationStatus(vehicleNo, keepRunning = true)
                 if (res != null) return res
-                // Only retry on transient panel render misses; fatal/not-found/expired already emitted isRunning=false
-                if (!lastActivationPanelMissing) {
+                // Retry on transient panel render misses OR transient 502/503/504/network blips
+                if (!lastActivationPanelMissing && !lastTransientActivationError) {
                     finishedWithStatus = true
                     return null
                 }
                 misses++
                 if (misses < 3) {
-                    delay(2_000L)
+                    listener.onStatus(
+                        "Temporary Parivahan glitch — retrying status check ($misses/3)...",
+                        BannerSeverity.RUNNING,
+                        isRunning = true
+                    )
+                    delay(2_500L)
                 }
             }
             listener.onStatus(
-                "Activation Status panel did not render after 3 retries. Please check Browser tab.",
+                "Activation Status could not load after 3 retries (server busy). Please retry in Browser tab.",
                 BannerSeverity.WARNING,
                 isRunning = false
             )
@@ -1380,19 +1640,34 @@ class AutomationEngine(
 
         evalJs(vahanWebView, AutomationScripts.installReceiptInterceptorJs())
 
-        // Select Criteria = Registration No./Chassis No. ("R")
+        // Select Criteria = Registration No./Chassis No. ("R") with transient 502/503/504 retry
         listener.onStatus("2/3 Selecting Registration/Chassis criteria...", BannerSeverity.RUNNING, true)
-        val critRes = evalJs(
-            vahanWebView,
-            AutomationScripts.selectPfOneMenuJs("widget_cbType", "cbType_input", "R")
-        )
-        if (!critRes.startsWith("OK")) {
-            listener.onStatus("Could not select criteria 'R' ($critRes).", BannerSeverity.ERROR, false)
-            return null
+        var kitSerialReady = false
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val critRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPfOneMenuJs(
+                    "widget_cbType",
+                    "cbType_input",
+                    "R",
+                    forceTrigger = attempt > 0
+                )
+            )
+            if (!critRes.startsWith("OK")) {
+                listener.onStatus("Could not select criteria 'R' ($critRes).", BannerSeverity.ERROR, false)
+                return null
+            }
+            if (critRes != "OK_ALREADY") delay(300)
+            if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return null
+            if (waitForElement("kitserial", maxWaitMs = 8_000L, visibleOnly = true)) {
+                kitSerialReady = true
+                break
+            }
+            if (!recoverIfTransientAjaxError(stepStartMs, "Select Receipt Criteria", attempt)) break
         }
-        if (critRes != "OK_ALREADY") delay(300)
-        if (!waitForVahanIdle(10_000L) && handleExpiredDuringFlow()) return null
-        if (!waitForElement("kitserial", maxWaitMs = 8_000L, visibleOnly = true)) {
+        if (!kitSerialReady) {
             failWithScreenshot(targetVeh, "Registration/Chassis input (#kitserial) did not appear.")
             return null
         }
@@ -1591,12 +1866,30 @@ class AutomationEngine(
         }
 
         listener.onStatus("2/4 Selecting vehicle $targetVeh...", BannerSeverity.RUNNING, true)
-        val selRaw = evalJs(
-            vahanWebView,
-            AutomationScripts.selectVehicleInDropdownByPrefixJs("widget_reg", "reg_input", targetVeh)
-        )
-        val selObj = runCatching { JSONObject(selRaw) }.getOrNull()
-        val selStatus = selObj?.optString("status")
+        var selStatus: String? = null
+        for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+            clearVahanAjaxError()
+            val stepStartMs = System.currentTimeMillis()
+            val selRaw = evalJs(
+                vahanWebView,
+                AutomationScripts.selectVehicleInDropdownByPrefixJs(
+                    "widget_reg",
+                    "reg_input",
+                    targetVeh,
+                    forceTrigger = attempt > 0
+                )
+            )
+            val selObj = runCatching { JSONObject(selRaw) }.getOrNull()
+            selStatus = selObj?.optString("status")
+            if (selStatus == "SELECTED") {
+                delay(400)
+                if (!waitForVahanIdle(12_000L) && handleExpiredDuringFlow()) return false
+                if (recoverIfTransientAjaxError(stepStartMs, "Select Upload Vehicle", attempt)) {
+                    continue
+                }
+            }
+            break
+        }
         if (selStatus != "SELECTED" && selStatus != "ALREADY_SELECTED") {
             listener.onStatus(
                 "Vehicle $targetVeh not found in Upload Fitment Letter list ($selStatus).",
@@ -1604,11 +1897,6 @@ class AutomationEngine(
                 isRunning = false
             )
             return false
-        }
-
-        if (selStatus == "SELECTED") {
-            delay(400)
-            if (!waitForVahanIdle(12_000L) && handleExpiredDuringFlow()) return false
         }
 
         // Check #primefacesmessagedlg BEFORE attempting upload: dismiss info dialogs, abort on error dialogs
@@ -1804,6 +2092,8 @@ class AutomationEngine(
     companion object {
         internal const val EVAL_JS_TIMEOUT_MS = 15_000L
         internal const val KEEP_ALIVE_MIN_IDLE_MS = 210_000L // 3.5 min
+        internal const val MAX_NAV_ATTEMPTS = 3
+        internal const val MAX_AJAX_STEP_ATTEMPTS = 3
         internal const val MAX_ESIM_WAIT_MS = 20 * 60 * 1000L
         internal const val MAX_SEVEN_GREEN_WAIT_MS = 25 * 60 * 1000L
         internal const val MAX_CHUNKED_UPLOAD_BYTES = 10L * 1024L * 1024L

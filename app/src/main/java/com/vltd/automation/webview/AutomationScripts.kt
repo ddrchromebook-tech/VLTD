@@ -71,8 +71,310 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
+     * Installs idempotent in-page resilience hooks on Vahan Parivahan pages:
+     * 1) Registers jsf.ajax.addOnError so Mojarra jsf.js stops firing blocking window.alert()
+     *    popups on HTTP 502/503/504/500/0, emptyResponse, malformedXML, and serverError.
+     * 2) Hooks jQuery ajaxError and same-origin XMLHttpRequest failures to immediately clear
+     *    stuck PrimeFaces BlockUI / ajaxStatusPanel overlays and wedged PrimeFaces.ajax.Queue.
+     * 3) Reports deduped transport errors to window.AndroidBridge.onVahanAjaxError(...).
+     * 4) Retries failed non-CAPTCHA same-origin images (banner/icons showing broken [X]) up to 2x.
+     */
+    fun installVahanResilienceHookJs(): String = """
+        (function() {
+            if (window.__vltdResilienceInstalled) return 'ALREADY_INSTALLED';
+            window.__vltdResilienceInstalled = true;
+
+            var lastErrKey = '';
+            var lastErrAt = 0;
+
+            function unblockStuckUi() {
+                var unblocked = 0;
+                var queueReset = false;
+                try {
+                    if (window.PF && typeof window.PF === 'function') {
+                        ['bui', 'statusDialog', 'ajaxStatus'].forEach(function(wv) {
+                            try {
+                                var w = PF(wv);
+                                if (w && typeof w.hide === 'function') {
+                                    w.hide();
+                                    unblocked++;
+                                }
+                            } catch (ignore) {}
+                        });
+                    }
+                } catch (ignore) {}
+
+                try {
+                    var overlays = document.querySelectorAll('.ui-blockui, .ui-blockui-content, .ui-ajax-status-start, #ajaxStatusPanel');
+                    for (var i = 0; i < overlays.length; i++) {
+                        var el = overlays[i];
+                        var st = window.getComputedStyle(el);
+                        if (st && st.display !== 'none' && st.visibility !== 'hidden') {
+                            el.style.display = 'none';
+                            unblocked++;
+                        }
+                    }
+                } catch (ignore) {}
+
+                try {
+                    var jqActive = (window.jQuery && typeof jQuery.active === 'number') ? jQuery.active : 0;
+                    if (jqActive === 0 && window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue) {
+                        var q = PrimeFaces.ajax.Queue;
+                        if (typeof q.isEmpty === 'function' && !q.isEmpty()) {
+                            if (typeof q.abortAll === 'function') {
+                                q.abortAll();
+                            } else if (Array.isArray(q.requests)) {
+                                q.requests = [];
+                            }
+                            queueReset = true;
+                        }
+                    }
+                } catch (ignore) {}
+
+                return { unblocked: unblocked, queueReset: queueReset };
+            }
+
+            window.__vltdUnblockStuckUi = unblockStuckUi;
+
+            function isTransientCode(code) {
+                return code === 0 || code === 408 || code === 429 ||
+                    (code >= 500 && code <= 524);
+            }
+
+            function reportAjaxError(statusCode, source, detail) {
+                var code = parseInt(statusCode, 10);
+                if (isNaN(code)) code = 0;
+                var msg = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 320);
+                var now = Date.now();
+                var key = code + '|' + source + '|' + msg.slice(0, 60);
+                if (key === lastErrKey && (now - lastErrAt) < 500) return;
+                lastErrKey = key;
+                lastErrAt = now;
+                setTimeout(unblockStuckUi, 120);
+                try {
+                    if (window.AndroidBridge && window.AndroidBridge.onVahanAjaxError) {
+                        window.AndroidBridge.onVahanAjaxError(code, String(source || 'ajax'), msg);
+                    }
+                } catch (ignore) {}
+            }
+
+            function attachJsfErrorListener() {
+                if (window.__vltdJsfOnErrorBound) return true;
+                try {
+                    if (window.jsf && jsf.ajax && typeof jsf.ajax.addOnError === 'function') {
+                        window.__vltdJsfOnErrorBound = true;
+                        jsf.ajax.addOnError(function(data) {
+                            var st = (data && data.status) ? String(data.status) : 'httpError';
+                            var rc = (data && typeof data.responseCode === 'number') ? data.responseCode : 0;
+                            var desc = (data && (data.description || data.errorMessage || data.errorName)) ?
+                                String(data.description || data.errorMessage || data.errorName) : '';
+                            reportAjaxError(rc, 'jsf_' + st, st + ': ' + desc + ' (status: ' + rc + ')');
+                        });
+                        return true;
+                    }
+                } catch (ignore) {}
+                return false;
+            }
+            if (!attachJsfErrorListener()) {
+                setTimeout(attachJsfErrorListener, 400);
+                setTimeout(attachJsfErrorListener, 1500);
+            }
+
+            function attachJqueryAjaxError() {
+                if (window.__vltdJqOnErrorBound) return true;
+                try {
+                    if (window.jQuery && typeof jQuery === 'function') {
+                        window.__vltdJqOnErrorBound = true;
+                        jQuery(document).on('ajaxError.vltdResilience', function(event, jqXHR, settings, thrownError) {
+                            var st = jqXHR ? (jqXHR.status || 0) : 0;
+                            var statusText = (jqXHR && jqXHR.statusText) ? String(jqXHR.statusText) : '';
+                            if (statusText.toLowerCase() === 'abort') return;
+                            var errStr = String(thrownError || statusText || 'ajaxError');
+                            if (isTransientCode(st) || /timeout|parsererror|malformed|error/i.test(errStr)) {
+                                reportAjaxError(st, 'pf_ajax', errStr + ' (status: ' + st + ')');
+                            }
+                        });
+                        return true;
+                    }
+                } catch (ignore) {}
+                return false;
+            }
+            if (!attachJqueryAjaxError()) {
+                setTimeout(attachJqueryAjaxError, 400);
+                setTimeout(attachJqueryAjaxError, 1500);
+            }
+
+            try {
+                var XHR = window.XMLHttpRequest;
+                if (XHR && XHR.prototype && !XHR.prototype.__vltdWrapped) {
+                    XHR.prototype.__vltdWrapped = true;
+                    var origOpen = XHR.prototype.open;
+                    var origSend = XHR.prototype.send;
+                    XHR.prototype.open = function(method, url) {
+                        this.__vltdUrl = String(url || '');
+                        this.__vltdAborted = false;
+                        return origOpen.apply(this, arguments);
+                    };
+                    XHR.prototype.send = function() {
+                        var self = this;
+                        if (!self.__vltdHooked) {
+                            self.__vltdHooked = true;
+                            self.addEventListener('abort', function() {
+                                self.__vltdAborted = true;
+                            });
+                            self.addEventListener('loadend', function() {
+                                if (self.__vltdAborted) return;
+                                var st = self.status || 0;
+                                if (!isTransientCode(st)) return;
+                                try {
+                                    var resolved = new URL(self.__vltdUrl || window.location.href, window.location.href);
+                                    if (resolved.origin !== window.location.origin) return;
+                                } catch (ignore) {}
+                                reportAjaxError(st, 'xhr', 'XHR failed with status: ' + st);
+                            });
+                        }
+                        return origSend.apply(this, arguments);
+                    };
+                }
+            } catch (ignore) {}
+
+            function isCaptchaImage(img) {
+                if (!img) return true;
+                var blob = [
+                    img.getAttribute('src') || '',
+                    img.id || '',
+                    img.name || '',
+                    img.alt || '',
+                    img.className || ''
+                ].join(' ').toLowerCase();
+                return blob.indexOf('captcha') !== -1 || blob.indexOf('verify') !== -1;
+            }
+
+            function scheduleImageRetry(img) {
+                try {
+                    if (!img || img.tagName !== 'IMG' || isCaptchaImage(img)) return;
+                    var rawSrc = img.getAttribute('src') || '';
+                    if (!rawSrc || rawSrc.indexOf('data:') === 0 || rawSrc.indexOf('blob:') === 0) return;
+                    var resolved = new URL(rawSrc, window.location.href);
+                    if (resolved.origin !== window.location.origin) return;
+                    var tries = parseInt(img.getAttribute('data-vltd-img-retry') || '0', 10);
+                    if (tries >= 2) return;
+                    img.setAttribute('data-vltd-img-retry', String(tries + 1));
+                    var delayMs = (tries + 1) * 900;
+                    setTimeout(function() {
+                        try {
+                            if (img.complete && img.naturalWidth > 0) return;
+                            resolved.searchParams.set('_vltd_r', String(Date.now()));
+                            img.src = resolved.href;
+                        } catch (ignore) {}
+                    }, delayMs);
+                } catch (ignore) {}
+            }
+
+            document.addEventListener('error', function(ev) {
+                var target = ev && ev.target;
+                if (target && target.tagName === 'IMG') {
+                    scheduleImageRetry(target);
+                }
+            }, true);
+
+            try {
+                var imgs = document.images || [];
+                for (var idx = 0; idx < imgs.length; idx++) {
+                    if (imgs[idx].complete && imgs[idx].naturalWidth === 0) {
+                        scheduleImageRetry(imgs[idx]);
+                    }
+                }
+            } catch (ignore) {}
+
+            return 'INSTALLED';
+        })();
+    """.trimIndent()
+
+    /**
+     * Clears any stuck PrimeFaces BlockUI / ajaxStatusPanel overlay and resets a wedged
+     * PrimeFaces.ajax.Queue after a transient 502/503/504/network error.
+     */
+    fun recoverFromVahanAjaxErrorJs(): String = """
+        (function() {
+            if (typeof window.__vltdUnblockStuckUi === 'function') {
+                return JSON.stringify(window.__vltdUnblockStuckUi());
+            }
+            var unblocked = 0;
+            var queueReset = false;
+            try {
+                if (window.PF && typeof window.PF === 'function') {
+                    ['bui', 'statusDialog', 'ajaxStatus'].forEach(function(wv) {
+                        try {
+                            var w = PF(wv);
+                            if (w && typeof w.hide === 'function') {
+                                w.hide();
+                                unblocked++;
+                            }
+                        } catch (ignore) {}
+                    });
+                }
+            } catch (ignore) {}
+            try {
+                var overlays = document.querySelectorAll('.ui-blockui, .ui-blockui-content, .ui-ajax-status-start, #ajaxStatusPanel');
+                for (var i = 0; i < overlays.length; i++) {
+                    var el = overlays[i];
+                    var st = window.getComputedStyle(el);
+                    if (st && st.display !== 'none' && st.visibility !== 'hidden') {
+                        el.style.display = 'none';
+                        unblocked++;
+                    }
+                }
+            } catch (ignore) {}
+            try {
+                var jqActive = (window.jQuery && typeof jQuery.active === 'number') ? jQuery.active : 0;
+                if (jqActive === 0 && window.PrimeFaces && PrimeFaces.ajax && PrimeFaces.ajax.Queue) {
+                    var q = PrimeFaces.ajax.Queue;
+                    if (typeof q.isEmpty === 'function' && !q.isEmpty()) {
+                        if (typeof q.abortAll === 'function') q.abortAll();
+                        else if (Array.isArray(q.requests)) q.requests = [];
+                        queueReset = true;
+                    }
+                }
+            } catch (ignore) {}
+            return JSON.stringify({ unblocked: unblocked, queueReset: queueReset });
+        })();
+    """.trimIndent()
+
+    /**
+     * Detects raw HAProxy / Nginx / Chromium gateway error pages (502/503/504/500) that have no
+     * JSF ViewState or interactive form, so AutomationEngine can auto-retry navigation cleanly.
+     */
+    fun detectProxyErrorPageJs(): String = """
+        (function() {
+            var hasJsfViewState = !!document.querySelector('input[name="javax.faces.ViewState"]');
+            var formCount = document.forms ? document.forms.length : 0;
+            if (hasJsfViewState || formCount > 0) {
+                return JSON.stringify({ isProxyError: false, code: 0, title: '' });
+            }
+            var title = (document.title || '').trim();
+            var bodyText = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ').trim().slice(0, 600);
+            var combined = title + ' ' + bodyText;
+            var m = combined.match(/\b(502|503|504|500)\b\s*(?:bad\s+gateway|service\s+(?:temporarily\s+)?unavailable|gateway\s+time-?out|internal\s+server\s+error)/i) ||
+                combined.match(/(?:bad\s+gateway|service\s+(?:temporarily\s+)?unavailable|gateway\s+time-?out|temporarily\s+unable\s+to\s+service|ERR_TIMED_OUT|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE)/i);
+            if (!m) {
+                return JSON.stringify({ isProxyError: false, code: 0, title: title });
+            }
+            var codeMatch = combined.match(/\b(502|503|504|500)\b/);
+            var code = codeMatch ? parseInt(codeMatch[1], 10) : 502;
+            return JSON.stringify({
+                isProxyError: true,
+                code: code,
+                title: (title || bodyText).slice(0, 140)
+            });
+        })();
+    """.trimIndent()
+
+    /**
      * Gentle foreground keep-alive for Vahan HttpOnly JSESSIONID without disturbing current form state.
-     * Checks HTTP status, redirect URL markers (welcome/sessionExpire/login), and body expiry hints.
+     * Transient 5xx/408/429/0 errors are treated as temporary server blips (NOT session expiry);
+     * only explicit login/sessionExpire redirects, 401/403, or expiry body markers flag expired session.
      */
     fun vahanKeepAliveJs(): String = """
         (function() {
@@ -83,7 +385,14 @@ object AutomationScripts {
             }).then(function(resp) {
                 var finalUrl = resp.url || '';
                 var lowerUrl = finalUrl.toLowerCase();
-                var urlExpired = !resp.ok ||
+                var st = resp.status || 0;
+                if (st === 0 || st === 408 || st === 429 || st >= 500) {
+                    if (window.AndroidBridge && window.AndroidBridge.onKeepAliveResult) {
+                        window.AndroidBridge.onKeepAliveResult(true, 'transient_http_' + st);
+                    }
+                    return;
+                }
+                var urlExpired = st === 401 || st === 403 ||
                     lowerUrl.indexOf('welcome.xhtml') !== -1 ||
                     lowerUrl.indexOf('sessionexpire') !== -1 ||
                     lowerUrl.indexOf('login.xhtml') !== -1;
@@ -285,13 +594,15 @@ object AutomationScripts {
         widgetVar: String,
         selectInputId: String,
         value: String,
-        fallbackLabel: String = ""
+        fallbackLabel: String = "",
+        forceTrigger: Boolean = false
     ): String = """
         (function() {
             var sel = document.getElementById(${q(selectInputId)});
             if (!sel) return 'NO_SELECT';
             var targetVal = ${q(value)};
             var targetLbl = ${q(fallbackLabel.trim().lowercase())};
+            var forceTrig = ${if (forceTrigger) "true" else "false"};
             var foundVal = null;
             for (var i = 0; i < sel.options.length; i++) {
                 if (sel.options[i].value === targetVal) {
@@ -309,7 +620,17 @@ object AutomationScripts {
                 }
             }
             if (foundVal === null) return 'OPTION_NOT_READY';
-            if (sel.value === foundVal) return 'OK_ALREADY';
+            if (!forceTrig && sel.value === foundVal) return 'OK_ALREADY';
+            if (forceTrig && sel.value === foundVal) {
+                if (window.jQuery) {
+                    try {
+                        jQuery(sel).val(foundVal).trigger('change');
+                        return 'OK_FORCED';
+                    } catch (ignore) {}
+                }
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                return 'OK_FORCED';
+            }
 
             var w = null;
             try {
@@ -443,11 +764,15 @@ object AutomationScripts {
      * Selects Growspace in PrimeFaces 7.0 SelectCheckboxMenu (#tf_serPro) without calling
      * non-existent SelectOneMenu.selectValue() on SelectCheckboxMenu widgets.
      */
-    fun selectGrowspaceServiceProviderJs(providerCode: String): String = """
+    fun selectGrowspaceServiceProviderJs(
+        providerCode: String,
+        forceTrigger: Boolean = false
+    ): String = """
         (function() {
             var root = document.getElementById('tf_serPro');
             if (!root) return 'NO_WIDGET';
             var code = ${q(providerCode)};
+            var forceTrig = ${if (forceTrigger) "true" else "false"};
 
             var w = null;
             try {
@@ -509,6 +834,8 @@ object AutomationScripts {
                                     box.find('.ui-chkbox-icon').removeClass('ui-icon-blank').addClass('ui-icon-check');
                                 }
                             }
+                        } else if (forceTrig) {
+                            targetInput.trigger('change');
                         }
                         if (typeof w.updateLabel === 'function') {
                             try { w.updateLabel(); } catch (ignore) {}
@@ -693,9 +1020,20 @@ object AutomationScripts {
         (function() {
             var reg = document.getElementById('reg_input');
             if (!reg) return 'NO_REG';
-            if (!${if (forceReload) "true" else "false"} && reg.value === 'P') {
+            var forceRel = ${if (forceReload) "true" else "false"};
+            if (!forceRel && reg.value === 'P') {
                 var reg1 = document.getElementById('reg1_input');
                 if (reg1 && reg1.options.length > 1) return 'ALREADY_LOADED';
+            }
+            if (forceRel && reg.value === 'P') {
+                if (window.jQuery) {
+                    try {
+                        jQuery(reg).val('P').trigger('change');
+                        return 'TRIGGERED';
+                    } catch (ignore) {}
+                }
+                reg.dispatchEvent(new Event('change', { bubbles: true }));
+                return 'TRIGGERED';
             }
             var w = null;
             try {
@@ -720,7 +1058,8 @@ object AutomationScripts {
     fun selectVehicleInDropdownByPrefixJs(
         widgetVar: String,
         selectInputId: String,
-        vehicleNo: String
+        vehicleNo: String,
+        forceTrigger: Boolean = false
     ): String {
         val targetClean = vehicleNo.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         return """
@@ -731,6 +1070,7 @@ object AutomationScripts {
 
                 var target = ${q(vehicleNo.trim().uppercase())};
                 var targetClean = ${q(targetClean)};
+                var forceTrig = ${if (forceTrigger) "true" else "false"};
                 var matchedVal = null;
                 var matchedText = null;
                 for (var i = 0; i < sel.options.length; i++) {
@@ -750,8 +1090,18 @@ object AutomationScripts {
                 if (!matchedVal) {
                     return JSON.stringify({ status: 'VEHICLE_NOT_FOUND', count: sel.options.length - 1 });
                 }
-                if (sel.value === matchedVal) {
+                if (!forceTrig && sel.value === matchedVal) {
                     return JSON.stringify({ status: 'ALREADY_SELECTED', value: matchedVal, text: matchedText });
+                }
+                if (forceTrig && sel.value === matchedVal) {
+                    if (window.jQuery) {
+                        try {
+                            jQuery(sel).val(matchedVal).trigger('change');
+                            return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
+                        } catch (ignore) {}
+                    }
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    return JSON.stringify({ status: 'SELECTED', value: matchedVal, text: matchedText });
                 }
                 var w = null;
                 try {
@@ -1807,15 +2157,31 @@ object AutomationScripts {
                         ? new URL(form.getAttribute('action'), window.location.href).href
                         : window.location.href;
 
-                    fetch(actionUrl, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: params.toString()
-                    }).then(function(r) {
-                        if (!r.ok) throw new Error('HTTP ' + r.status);
-                        return r.arrayBuffer();
-                    }).then(streamBuffer).catch(fail);
+                    function doPostAttempt(attempt) {
+                        fetch(actionUrl, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                            body: params.toString()
+                        }).then(function(r) {
+                            var transient = r.status === 408 || r.status === 429 || r.status >= 500;
+                            if (transient && attempt < 2) {
+                                setTimeout(function() { doPostAttempt(attempt + 1); }, (attempt + 1) * 1200);
+                                return null;
+                            }
+                            if (!r.ok) throw new Error('HTTP ' + r.status);
+                            return r.arrayBuffer();
+                        }).then(function(buf) {
+                            if (buf) streamBuffer(buf);
+                        }).catch(function(err) {
+                            if (attempt < 2) {
+                                setTimeout(function() { doPostAttempt(attempt + 1); }, (attempt + 1) * 1200);
+                                return;
+                            }
+                            fail(err);
+                        });
+                    }
+                    doPostAttempt(0);
                 } catch (e) {
                     fail(e);
                 }

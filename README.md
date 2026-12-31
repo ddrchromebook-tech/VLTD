@@ -2,11 +2,11 @@
 
 Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan VLTD Maker** and **GPSBull OTA** workflows with an official **Vahan Parivahan Leaf Green (`#599F12`) theme**, crisp adaptive + monochrome + full-density (`mdpi`–`xxxhdpi`) launcher icons, edge-to-edge Android 15 layout support, 3-tab Bottom Navigation (`Automate` / `Browser` / `Settings`), live Activity Log, and hardened GitHub updates.
 
-## Features (`v1.2.0`)
+## Features (`v1.2.2`)
 
 1. **Vahan Parivahan Theme & 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
    - **Automate:** Mode toggle (`Add VLTD` | `Activation` | `Receipt`), live **Portal Sessions** card, Material Cards with sage-green accents, monospace parsed preview, substring-searchable State & Gujarat RTO dropdowns, and always-visible live status strip.
-   - **Browser:** Full-screen built-in dual-session portal browser (`Vahan` + `GPSBull OTA`) kept alive in parallel, with portal toggle indicator, in-browser **STOP** button, and 1-tap **Shot** screenshot capture (`PixelCopy` on API 26+).
+   - **Browser:** Full-screen built-in Vahan portal browser (with GPSBull OTA kept 100% automated in the background during Activation), in-browser **STOP** button, 1-tap **Shot** screenshot capture (`PixelCopy` on API 26+), and automatic recovery from Parivahan HTTP 502/503/504/AJAX glitches.
    - **Settings:** **App Updates** card, **GPSBull OTA Login** (encrypted on-device, never echoed back in cleartext), **Workflow & Session Settings** (with clear-secrets / clear-drafts controls), **Saved Files** manager (view/share/delete/select PDF), and sanitized timestamped **Activity Log**.
 
 2. **Add New VLTD (`sldfittingDetails.xhtml`):**
@@ -39,7 +39,7 @@ Uses the bundled Gradle 8.13 wrapper (`JDK 17`, Android SDK `35`):
 - **Release Signing (Optional):** Provide `VLTD_KEYSTORE_PATH`, `VLTD_KEYSTORE_PASS`, `VLTD_KEY_ALIAS`, and `VLTD_KEY_PASS` via environment variables or a local (gitignored) `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Release builds enable R8 minification, resource shrinking, and v2+v3 APK signing.
 
 ## Latest Release
-- **APK:** [VLTD-Automation-v1.2.0.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
+- **APK:** [VLTD-Automation-v1.2.2.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
 
 ## Publishing a New Update
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and build with the **same signing keystore** (`assembleRelease` with release keystore configured, or `assembleDebug` only for internal testing).

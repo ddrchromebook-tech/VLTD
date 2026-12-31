@@ -1,8 +1,8 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.1",
-  "title": "VLTD Automation v1.2.1",
-  "changelog": "- Fixed instant StackOverflowError crash when opening Browser or Settings tab (BottomNavigationView re-entrancy fix)\n- Removed manual GPSBull OTA buttons/toggle from workspace — GPSBull OTA now stays 100% automated in the background during Activation flow\n- Cleaner, taller Vahan Browser screen and compact Portal Session card",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.1/VLTD-Automation-v1.2.1.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.1"
+  "versionCode": 5,
+  "versionName": "1.2.2",
+  "title": "VLTD Automation v1.2.2",
+  "changelog": "- Fixed blocking Parivahan 'httpError: status: 502' alert popups (plus 503, 504, 500, 408, 429, status 0, emptyResponse, malformedXML & ViewExpiredException) via jsf.ajax.addOnError + PrimeFaces/XHR hooks + non-blocking WebChromeClient.onJsAlert\n- Automatically clears stuck PrimeFaces BlockUI overlays & wedged AJAX queues after transient Parivahan glitches\n- Strips Android WebView '; wv' & 'Version/4.0' User-Agent tokens and auto-retries broken banner/static images (without touching CAPTCHA)\n- Added automatic transient retry with exponential backoff across WebView main-frame loads, AutomationEngine AJAX steps, Fitment Receipt downloads, and GitHub update checks\n- Rotates stale HAProxy SERVERID* sticky cookies on unauthenticated login/502 retries (preserving logged-in JSESSIONID) and stops keep-alive from falsely flagging 5xx glitches as session expiry",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.2/VLTD-Automation-v1.2.2.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.2"
 }

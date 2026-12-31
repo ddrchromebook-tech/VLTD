@@ -25,6 +25,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -74,7 +75,9 @@ import com.vltd.automation.update.AppUpdateChecker
 import com.vltd.automation.update.AppUpdateInfo
 import com.vltd.automation.update.UpdateCheckResult
 import com.vltd.automation.util.GpsBullBotHelper
+import com.vltd.automation.util.NetworkResilience
 import com.vltd.automation.webview.AutomationEngine
+import com.vltd.automation.webview.AutomationScripts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,7 +104,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var currentJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var vahanRetryJob: Job? = null
+    private var gpsBullRetryJob: Job? = null
     private var selectedPdfFile: File? = null
+
+    private var vahanMainFrameErrorPending: Boolean = false
+    private var gpsBullMainFrameErrorPending: Boolean = false
+    private var vahanMainFrameRetryCount: Int = 0
+    private var gpsBullMainFrameRetryCount: Int = 0
+    private var lastVahanAjaxNoticeMs: Long = 0L
+    private var vahanViewExpiredReloadCount: Int = 0
+    private var lastVahanViewExpiredReloadMs: Long = 0L
 
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
     @Volatile
@@ -283,6 +296,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         currentJob?.cancel()
         updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
+        vahanRetryJob?.cancel()
+        gpsBullRetryJob?.cancel()
 
         dismissActiveDialogs()
 
@@ -400,6 +415,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             allowUniversalAccessFromFileURLs = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
+            // Strip Android WebView '; wv' & 'Version/4.0' tokens so Parivahan WAF treats requests as Chrome Mobile
+            userAgentString = NetworkResilience.sanitizeWebViewUserAgent(userAgentString)
         }
 
         // Attach JS bridge strictly to Vahan WebView (never to GPSBull)
@@ -436,6 +453,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 if (isFinishing || isDestroyed) return
+                setMainFrameErrorPending(portal, false)
                 val safeUrl = url.orEmpty()
                 if (portal == activePortal) {
                     binding.webProgressBar.visibility = View.VISIBLE
@@ -449,12 +467,23 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (isFinishing || isDestroyed) return
+                if (isMainFrameErrorPending(portal)) {
+                    // Chromium also fires onPageFinished for error/502 pages; do not treat as clean load
+                    if (portal == activePortal && !isMainFrameRetryActive(portal)) {
+                        binding.webProgressBar.visibility = View.GONE
+                    }
+                    return
+                }
+                setMainFrameRetryCount(portal, 0)
                 CookieManager.getInstance().flush()
                 if (portal == activePortal) {
                     binding.webProgressBar.visibility = View.GONE
                 }
                 val safeUrl = url.orEmpty()
                 if (portal == PortalTab.VAHAN) {
+                    if (UrlValidator.isTrustedVahanUrl(safeUrl)) {
+                        view?.evaluateJavascript(AutomationScripts.installVahanResilienceHookJs(), null)
+                    }
                     updateVahanSessionBadge(safeUrl)
                 }
                 updateBrowserStatusText(portal, safeUrl)
@@ -471,7 +500,15 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             ) {
                 super.onReceivedError(view, request, error)
                 if (isFinishing || isDestroyed || request?.isForMainFrame != true) return
+                setMainFrameErrorPending(portal, true)
+                val errorCode = error?.errorCode ?: 0
                 val desc = error?.description?.toString().orEmpty().ifBlank { "Network error" }
+                val failedUrl = request.url?.toString().orEmpty()
+                if (NetworkResilience.isTransientWebViewErrorCode(errorCode) &&
+                    tryScheduleMainFrameAutoRetry(portal, view, failedUrl, desc)
+                ) {
+                    return
+                }
                 handlePortalLoadError(portal, desc)
             }
 
@@ -483,8 +520,15 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 super.onReceivedHttpError(view, request, errorResponse)
                 if (isFinishing || isDestroyed || request?.isForMainFrame != true) return
                 val statusCode = errorResponse?.statusCode ?: return
-                if (statusCode >= 500) {
+                if (statusCode >= 500 || statusCode == 408 || statusCode == 429) {
+                    setMainFrameErrorPending(portal, true)
                     val desc = "HTTP $statusCode ${errorResponse.reasonPhrase.orEmpty()}".trim()
+                    val failedUrl = request.url?.toString().orEmpty()
+                    if (NetworkResilience.isTransientHttpStatus(statusCode) &&
+                        tryScheduleMainFrameAutoRetry(portal, view, failedUrl, desc)
+                    ) {
+                        return
+                    }
                     handlePortalLoadError(portal, desc)
                 }
             }
@@ -514,6 +558,73 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                if (isFinishing || isDestroyed) {
+                    result?.cancel()
+                    return true
+                }
+                val msg = message.orEmpty().trim()
+                // Never let Mojarra jsf.js / PrimeFaces 502/503/504/emptyResponse alerts freeze WebView!
+                if (portal == PortalTab.VAHAN && NetworkResilience.isJsfTransportAlert(msg)) {
+                    result?.confirm()
+                    val code = NetworkResilience.extractHttpStatusFromMessage(msg) ?: 0
+                    view?.evaluateJavascript(AutomationScripts.recoverFromVahanAjaxErrorJs(), null)
+                    handleVahanAjaxTransportError(code, "js_alert", msg)
+                    return true
+                }
+
+                val resolved = AtomicBoolean(false)
+                val dlg = MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(if (portal == PortalTab.VAHAN) "Vahan Portal Notice" else "GPSBull Notice")
+                    .setMessage(msg.ifBlank { "Portal alert" })
+                    .setPositiveButton("OK") { _, _ ->
+                        if (resolved.compareAndSet(false, true)) result?.confirm()
+                    }
+                    .setOnCancelListener {
+                        if (resolved.compareAndSet(false, true)) result?.confirm()
+                    }
+                    .create()
+                trackAndShowDialog(dlg) {
+                    if (resolved.compareAndSet(false, true)) result?.confirm()
+                }
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                if (isFinishing || isDestroyed) {
+                    result?.cancel()
+                    return true
+                }
+                val resolved = AtomicBoolean(false)
+                val dlg = MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(if (portal == PortalTab.VAHAN) "Confirm Action" else "GPSBull Confirm")
+                    .setMessage(message.orEmpty().trim().ifBlank { "Proceed?" })
+                    .setPositiveButton("OK") { _, _ ->
+                        if (resolved.compareAndSet(false, true)) result?.confirm()
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        if (resolved.compareAndSet(false, true)) result?.cancel()
+                    }
+                    .setOnCancelListener {
+                        if (resolved.compareAndSet(false, true)) result?.cancel()
+                    }
+                    .create()
+                trackAndShowDialog(dlg) {
+                    if (resolved.compareAndSet(false, true)) result?.cancel()
+                }
+                return true
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (isFinishing || isDestroyed) return
                 if (portal == activePortal) {
@@ -684,6 +795,156 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 }
                 handleStandaloneReceiptDownload(resolved, userAgent)
             }
+        }
+    }
+
+    private fun isMainFrameErrorPending(portal: PortalTab): Boolean =
+        if (portal == PortalTab.VAHAN) vahanMainFrameErrorPending else gpsBullMainFrameErrorPending
+
+    private fun setMainFrameErrorPending(portal: PortalTab, pending: Boolean) {
+        if (portal == PortalTab.VAHAN) {
+            vahanMainFrameErrorPending = pending
+        } else {
+            gpsBullMainFrameErrorPending = pending
+        }
+    }
+
+    private fun setMainFrameRetryCount(portal: PortalTab, count: Int) {
+        if (portal == PortalTab.VAHAN) {
+            vahanMainFrameRetryCount = count
+        } else {
+            gpsBullMainFrameRetryCount = count
+        }
+    }
+
+    private fun isMainFrameRetryActive(portal: PortalTab): Boolean =
+        if (portal == PortalTab.VAHAN) vahanRetryJob?.isActive == true else gpsBullRetryJob?.isActive == true
+
+    private fun tryScheduleMainFrameAutoRetry(
+        portal: PortalTab,
+        webView: WebView?,
+        failedUrl: String,
+        description: String
+    ): Boolean {
+        val currentRetries = if (portal == PortalTab.VAHAN) vahanMainFrameRetryCount else gpsBullMainFrameRetryCount
+        if (currentRetries >= MAX_MAIN_FRAME_RETRIES) return false
+
+        val nextAttempt = currentRetries + 1
+        setMainFrameRetryCount(portal, nextAttempt)
+
+        val retryTarget = when {
+            portal == PortalTab.VAHAN && UrlValidator.isTrustedVahanUrl(failedUrl) -> failedUrl
+            portal == PortalTab.GPSBULL && UrlValidator.isTrustedGpsBullUrl(failedUrl) -> failedUrl
+            portal == PortalTab.VAHAN -> VahanConstants.VAHAN_HOME_URL
+            else -> VahanConstants.GPSBULL_OTA_SEND_URL
+        }
+
+        if (portal == PortalTab.VAHAN) {
+            clearStaleVahanNodeCookiesIfUnauthenticated(retryTarget)
+        }
+
+        val backoffMs = NetworkResilience.retryDelayMs(currentRetries, baseMs = 1_500L, maxMs = 4_500L)
+        if (portal == activePortal) {
+            binding.webProgressBar.visibility = View.VISIBLE
+            binding.tvBrowserStatus.text =
+                "${portal.name}: $description — auto-retrying ($nextAttempt/$MAX_MAIN_FRAME_RETRIES)..."
+        }
+        logActivity("${portal.name} transient load error ($description) — auto-retry $nextAttempt/$MAX_MAIN_FRAME_RETRIES")
+
+        val job = lifecycleScope.launch {
+            delay(backoffMs)
+            if (isFinishing || isDestroyed) return@launch
+            val targetWv = webView ?: if (portal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
+            targetWv.loadUrl(retryTarget)
+        }
+        if (portal == PortalTab.VAHAN) {
+            vahanRetryJob?.cancel()
+            vahanRetryJob = job
+        } else {
+            gpsBullRetryJob?.cancel()
+            gpsBullRetryJob = job
+        }
+        return true
+    }
+
+    /**
+     * Clears ONLY HAProxy sticky-node SERVERID* cookies when on an unauthenticated / login / expired
+     * Vahan page so the next request routes to a healthy backend node (NEVER touches JSESSIONID!).
+     */
+    private fun clearStaleVahanNodeCookiesIfUnauthenticated(urlHint: String?) {
+        val checkUrl = urlHint?.trim().orEmpty().ifBlank { binding.vahanWebView.url.orEmpty() }
+        val isUnauthenticated = checkUrl.isBlank() ||
+            AutomationEngine.isVahanSessionExpiredUrl(checkUrl) ||
+            !checkUrl.contains("/vltdmaker/vahan/user/", ignoreCase = true)
+        if (!isUnauthenticated) return
+
+        runCatching {
+            val cm = CookieManager.getInstance()
+            val rawCookies = cm.getCookie(VahanConstants.VAHAN_LOGIN_URL)
+            val staleNames = NetworkResilience.extractStaleServerIdCookieNames(rawCookies)
+            if (staleNames.isNotEmpty()) {
+                staleNames.forEach { name ->
+                    cm.setCookie("https://vahan.parivahan.gov.in", "$name=; Max-Age=0; Path=/; Secure")
+                    cm.setCookie("https://vahan.parivahan.gov.in/vltdmaker", "$name=; Max-Age=0; Path=/vltdmaker; Secure")
+                }
+                cm.flush()
+            }
+        }
+    }
+
+    private fun handleVahanAjaxTransportError(statusCode: Int, source: String, detail: String) {
+        if (::engine.isInitialized) {
+            engine.notifyVahanAjaxError(statusCode, detail)
+        }
+        val friendly = NetworkResilience.friendlyTransportErrorMessage(statusCode, detail)
+        val now = System.currentTimeMillis()
+        val isDebounced = (now - lastVahanAjaxNoticeMs) < AJAX_ERROR_DEBOUNCE_MS
+        if (!isDebounced) {
+            lastVahanAjaxNoticeMs = now
+            logActivity("Vahan AJAX recovery (HTTP $statusCode/$source): $friendly")
+        }
+
+        val automationBusy = currentJob?.isActive == true
+        if (activePortal == PortalTab.VAHAN) {
+            binding.tvBrowserStatus.text = if (automationBusy) {
+                "$friendly — automation retrying..."
+            } else {
+                "$friendly — loader cleared; retry action or tap Reload."
+            }
+        }
+        if (automationBusy || isDebounced) return
+
+        val curUrl = binding.vahanWebView.url.orEmpty()
+        val isUnauthPage = curUrl.isBlank() || AutomationEngine.isVahanSessionExpiredUrl(curUrl)
+        if (isUnauthPage) {
+            clearStaleVahanNodeCookiesIfUnauthenticated(curUrl)
+            if (NetworkResilience.isViewExpiredAlert(detail)) {
+                if (now - lastVahanViewExpiredReloadMs > 30_000L) {
+                    vahanViewExpiredReloadCount = 0
+                }
+                if (vahanViewExpiredReloadCount < 2) {
+                    vahanViewExpiredReloadCount++
+                    lastVahanViewExpiredReloadMs = now
+                    Toast.makeText(
+                        this,
+                        "Vahan login token expired — refreshing page automatically...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    binding.vahanWebView.loadUrl(VahanConstants.VAHAN_LOGIN_URL)
+                    return
+                }
+            }
+            Toast.makeText(
+                this,
+                "$friendly — switched server node. Tap button again or Reload.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            Toast.makeText(
+                this,
+                "$friendly — cleared stuck loader. Please try again.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -1472,12 +1733,34 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             updateBrowserNavButtons()
         }
         binding.btnBrowserHome.setOnClickListener {
+            vahanRetryJob?.cancel()
+            vahanMainFrameRetryCount = 0
             switchPortalInternal(PortalTab.VAHAN)
             binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
         }
         binding.btnBrowserReload.setOnClickListener {
-            val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
-            wv.reload()
+            if (activePortal == PortalTab.VAHAN) {
+                vahanRetryJob?.cancel()
+                vahanMainFrameRetryCount = 0
+                val curUrl = binding.vahanWebView.url.orEmpty()
+                if (vahanMainFrameErrorPending || curUrl.isBlank() || AutomationEngine.isVahanSessionExpiredUrl(curUrl)) {
+                    clearStaleVahanNodeCookiesIfUnauthenticated(curUrl)
+                }
+                if (curUrl.isBlank() || curUrl.equals("about:blank", ignoreCase = true)) {
+                    binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
+                } else {
+                    binding.vahanWebView.reload()
+                }
+            } else {
+                gpsBullRetryJob?.cancel()
+                gpsBullMainFrameRetryCount = 0
+                val curUrl = binding.gpsBullWebView.url.orEmpty()
+                if (curUrl.isBlank() || curUrl.equals("about:blank", ignoreCase = true)) {
+                    binding.gpsBullWebView.loadUrl(VahanConstants.GPSBULL_OTA_SEND_URL)
+                } else {
+                    binding.gpsBullWebView.reload()
+                }
+            }
         }
         binding.btnBrowserShot.setOnClickListener {
             capturePortalScreenshot(activePortal)
@@ -2507,6 +2790,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             runUiIfAlive {
                 if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
                 val safeUrl = url.orEmpty()
+                if (alive && (safeUrl.startsWith("transient_http_") || safeUrl == "network_skip")) {
+                    // Temporary 5xx/network hiccup during background keep-alive — preserve session cleanly
+                    return@runUiIfAlive
+                }
                 if (!alive) {
                     updateVahanSessionBadge(safeUrl)
                     showPersistentAlert(
@@ -2518,6 +2805,18 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     lastKeepAliveMs = System.currentTimeMillis()
                     updateVahanSessionBadge(safeUrl)
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun onVahanAjaxError(statusCode: Int, source: String?, detail: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                handleVahanAjaxTransportError(
+                    statusCode = statusCode,
+                    source = source?.trim().orEmpty().ifBlank { "ajax" },
+                    detail = detail?.trim().orEmpty()
+                )
             }
         }
 
@@ -2686,6 +2985,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         private const val KEEP_ALIVE_INTERVAL_MS = 4 * 60 * 1000L
         private const val AUTO_UPLOAD_TTL_MS = 5_000L
         private const val POPUP_CAPTURE_TIMEOUT_MS = 15_000L
+        private const val MAX_MAIN_FRAME_RETRIES = 3
+        private const val AJAX_ERROR_DEBOUNCE_MS = 1_200L
         private const val MAX_RECEIPT_BYTES = 15 * 1024 * 1024
         private const val MAX_RECEIPT_BASE64_CHARS = 21 * 1024 * 1024
     }

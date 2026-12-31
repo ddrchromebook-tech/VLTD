@@ -26,10 +26,12 @@ import androidx.core.content.FileProvider
 import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
+import com.vltd.automation.util.NetworkResilience
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -271,43 +273,69 @@ class LocalMediaStorage(context: Context) {
             }
 
             val safeReferer = refererUrl?.trim()?.takeIf { UrlValidator.isTrustedVahanUrl(it) }
-            val conn = openTrustedVahanConnection(
-                initialUrl = trimmedInitial,
-                userAgent = userAgent,
-                refererUrl = safeReferer,
-                activeConnection = activeConnection
-            )
+            val cleanUserAgent = NetworkResilience.sanitizeWebViewUserAgent(userAgent)
 
-            try {
+            var lastFailure: Throwable? = null
+            for (attempt in 0 until MAX_DOWNLOAD_ATTEMPTS) {
                 currentCoroutineContext().ensureActive()
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    error("Server returned HTTP $code while downloading receipt")
-                }
-                val contentLength = conn.contentLengthLong
-                if (contentLength > MAX_PDF_BYTES) {
-                    error("Receipt PDF exceeds maximum allowed size (15 MB).")
-                }
-
-                val bytes = conn.inputStream.use { input ->
-                    readStreamBounded(input, MAX_PDF_BYTES)
-                }
-                if (bytes.isEmpty()) {
-                    error("Downloaded file is empty")
-                }
-                val contentType = conn.contentType.orEmpty()
-                if (!hasPdfMagicBytes(bytes)) {
-                    if (contentType.contains("text/html", ignoreCase = true)) {
-                        error("Response was HTML instead of PDF (session may have expired or receipt not found)")
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = openTrustedVahanConnection(
+                        initialUrl = trimmedInitial,
+                        userAgent = cleanUserAgent,
+                        refererUrl = safeReferer,
+                        activeConnection = activeConnection
+                    )
+                    currentCoroutineContext().ensureActive()
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        if (NetworkResilience.isTransientHttpStatus(code) && attempt + 1 < MAX_DOWNLOAD_ATTEMPTS) {
+                            lastFailure = IllegalStateException("Server returned HTTP $code while downloading receipt")
+                            activeConnection.compareAndSet(conn, null)
+                            runCatching { conn.disconnect() }
+                            conn = null
+                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
+                            continue
+                        }
+                        error("Server returned HTTP $code while downloading receipt")
                     }
-                    error("Downloaded file is not a valid PDF document.")
-                }
+                    val contentLength = conn.contentLengthLong
+                    if (contentLength > MAX_PDF_BYTES) {
+                        error("Receipt PDF exceeds maximum allowed size (15 MB).")
+                    }
 
-                Result.success(saveReceiptPdfBytes(bytes, vehicleNo))
-            } finally {
-                activeConnection.compareAndSet(conn, null)
-                runCatching { conn.disconnect() }
+                    val bytes = conn.inputStream.use { input ->
+                        readStreamBounded(input, MAX_PDF_BYTES)
+                    }
+                    if (bytes.isEmpty()) {
+                        error("Downloaded file is empty")
+                    }
+                    val contentType = conn.contentType.orEmpty()
+                    if (!hasPdfMagicBytes(bytes)) {
+                        if (contentType.contains("text/html", ignoreCase = true)) {
+                            error("Response was HTML instead of PDF (session may have expired or receipt not found)")
+                        }
+                        error("Downloaded file is not a valid PDF document.")
+                    }
+
+                    return@withContext Result.success(saveReceiptPdfBytes(bytes, vehicleNo))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastFailure = t
+                    if (NetworkResilience.isTransientException(t) && attempt + 1 < MAX_DOWNLOAD_ATTEMPTS) {
+                        delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
+                        continue
+                    }
+                    throw t
+                } finally {
+                    if (conn != null) {
+                        activeConnection.compareAndSet(conn, null)
+                        runCatching { conn.disconnect() }
+                    }
+                }
             }
+            Result.failure(lastFailure ?: IllegalStateException("Receipt download failed after retries"))
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -627,6 +655,7 @@ class LocalMediaStorage(context: Context) {
     companion object {
         internal const val MAX_PDF_BYTES = 15L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
+        private const val MAX_DOWNLOAD_ATTEMPTS = 3
         private const val MAX_SCREENSHOT_DIMENSION = 2048
         private const val PIXEL_COPY_TIMEOUT_MS = 3_000L
         private val screenshotSeq = AtomicInteger(0)

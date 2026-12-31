@@ -11,10 +11,12 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
 import com.vltd.automation.security.UrlValidator
+import com.vltd.automation.util.NetworkResilience
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -64,6 +66,7 @@ object AppUpdateChecker {
     private const val MAX_APK_BYTES = 80L * 1024L * 1024L
     private const val MIN_APK_BYTES = 1024L
     private const val MAX_REDIRECTS = 5
+    private const val MAX_HTTP_RETRIES = 3
     private val downloadInProgress = AtomicBoolean(false)
     private val VERSION_TAG_REGEX = Regex("^[vV]?\\d+(\\.\\d+){0,3}$")
     private val TRUSTED_CDN_HOSTS = setOf(
@@ -354,80 +357,107 @@ object AppUpdateChecker {
             partFile = part
             val outFile = File(updatesDir, "VLTD-Automation-v$safeVer.apk")
 
-            val conn = openRedirectAwareConnection(
-                urlStr = targetUrl,
-                token = token,
-                isGitHubAssetApi = token.isNotBlank() && targetUrl == info.apiAssetUrl,
-                activeConnection = activeConnection
-            )
-
-            try {
+            var lastFailure: Throwable? = null
+            for (attempt in 0 until MAX_HTTP_RETRIES) {
                 currentCoroutineContext().ensureActive()
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    error("Download failed with HTTP $code")
-                }
-                val totalBytes = conn.contentLengthLong
-                if (totalBytes > MAX_APK_BYTES) {
-                    error("Update file exceeds maximum allowed size (80 MB).")
-                }
-                if (totalBytes <= 0L) {
-                    onProgress(-1)
-                }
+                runCatching { part.delete() }
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = openRedirectAwareConnection(
+                        urlStr = targetUrl,
+                        token = token,
+                        isGitHubAssetApi = token.isNotBlank() && targetUrl == info.apiAssetUrl,
+                        activeConnection = activeConnection
+                    )
+                    currentCoroutineContext().ensureActive()
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        if (NetworkResilience.isTransientHttpStatus(code) && attempt + 1 < MAX_HTTP_RETRIES) {
+                            lastFailure = IllegalStateException("Download failed with HTTP $code")
+                            activeConnection.compareAndSet(conn, null)
+                            runCatching { conn.disconnect() }
+                            conn = null
+                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
+                            continue
+                        }
+                        error("Download failed with HTTP $code")
+                    }
+                    val totalBytes = conn.contentLengthLong
+                    if (totalBytes > MAX_APK_BYTES) {
+                        error("Update file exceeds maximum allowed size (80 MB).")
+                    }
+                    if (totalBytes <= 0L) {
+                        onProgress(-1)
+                    }
 
-                var downloaded = 0L
-                var lastPct = -1
-                val buffer = ByteArray(16_384)
+                    var downloaded = 0L
+                    var lastPct = -1
+                    val buffer = ByteArray(16_384)
 
-                conn.inputStream.use { input ->
-                    FileOutputStream(part).use { output ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            downloaded += read
-                            if (downloaded > MAX_APK_BYTES) {
-                                error("Update download exceeded maximum allowed size (80 MB).")
-                            }
-                            output.write(buffer, 0, read)
-                            if (totalBytes > 0L) {
-                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+                    conn.inputStream.use { input ->
+                        FileOutputStream(part).use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                downloaded += read
+                                if (downloaded > MAX_APK_BYTES) {
+                                    error("Update download exceeded maximum allowed size (80 MB).")
+                                }
+                                output.write(buffer, 0, read)
+                                if (totalBytes > 0L) {
+                                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (totalBytes > 0L && downloaded != totalBytes) {
-                    error("Incomplete APK download ($downloaded/$totalBytes bytes). Please retry.")
-                }
-                if (downloaded < MIN_APK_BYTES || !hasZipMagicHeader(part) || !hasAndroidManifestInApk(part)) {
-                    error("Downloaded file is not a valid APK package (check repo visibility or token).")
-                }
-                verifyDownloadedApkIdentity(appContext, part)
+                    if (totalBytes > 0L && downloaded != totalBytes) {
+                        if (attempt + 1 < MAX_HTTP_RETRIES) {
+                            lastFailure = IllegalStateException("Incomplete APK download ($downloaded/$totalBytes bytes).")
+                            runCatching { part.delete() }
+                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
+                            continue
+                        }
+                        error("Incomplete APK download ($downloaded/$totalBytes bytes). Please retry.")
+                    }
+                    if (downloaded < MIN_APK_BYTES || !hasZipMagicHeader(part) || !hasAndroidManifestInApk(part)) {
+                        error("Downloaded file is not a valid APK package (check repo visibility or token).")
+                    }
+                    verifyDownloadedApkIdentity(appContext, part)
 
-                if (outFile.exists() && !outFile.delete()) {
-                    error("Unable to replace previous update file.")
+                    if (outFile.exists() && !outFile.delete()) {
+                        error("Unable to replace previous update file.")
+                    }
+                    if (!part.renameTo(outFile)) {
+                        part.copyTo(outFile, overwrite = true)
+                        part.delete()
+                    }
+                    onProgress(100)
+                    return@withContext Result.success(outFile)
+                } catch (ce: CancellationException) {
+                    runCatching { part.delete() }
+                    throw ce
+                } catch (t: Throwable) {
+                    runCatching { part.delete() }
+                    lastFailure = t
+                    if (NetworkResilience.isTransientException(t) && attempt + 1 < MAX_HTTP_RETRIES) {
+                        delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
+                        continue
+                    }
+                    throw t
+                } finally {
+                    if (conn != null) {
+                        activeConnection.compareAndSet(conn, null)
+                        runCatching { conn.disconnect() }
+                    }
                 }
-                if (!part.renameTo(outFile)) {
-                    part.copyTo(outFile, overwrite = true)
-                    part.delete()
-                }
-                onProgress(100)
-                Result.success(outFile)
-            } catch (ce: CancellationException) {
-                runCatching { part.delete() }
-                throw ce
-            } catch (t: Throwable) {
-                runCatching { part.delete() }
-                throw t
-            } finally {
-                activeConnection.compareAndSet(conn, null)
-                runCatching { conn.disconnect() }
             }
+            Result.failure(lastFailure ?: IllegalStateException("Update download failed after retries."))
         } catch (ce: CancellationException) {
             runCatching { partFile?.delete() }
             throw ce
@@ -612,41 +642,54 @@ object AppUpdateChecker {
         val error: String? = null
     )
 
-    private fun httpGetString(urlStr: String, token: String): HttpResult {
-        return try {
-            val parsed = URL(urlStr)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "VLTD-Automation-Android")
-                setRequestProperty("Accept", "application/vnd.github+json")
-                if (token.isNotBlank() && isRepoAuthEligible(parsed)) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-            }
-            try {
-                val code = conn.responseCode
-                val remaining = conn.getHeaderField("X-RateLimit-Remaining")?.trim().orEmpty()
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                    val sb = StringBuilder()
-                    val buf = CharArray(4096)
-                    while (sb.length < 512 * 1024) {
-                        val n = reader.read(buf)
-                        if (n <= 0) break
-                        sb.append(buf, 0, n)
+    private suspend fun httpGetString(urlStr: String, token: String): HttpResult {
+        var lastResult = HttpResult(-1, "", "", "Connection failed")
+        for (attempt in 0 until MAX_HTTP_RETRIES) {
+            currentCoroutineContext().ensureActive()
+            lastResult = try {
+                val parsed = URL(urlStr)
+                val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 12_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "VLTD-Automation-Android")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    if (token.isNotBlank() && isRepoAuthEligible(parsed)) {
+                        setRequestProperty("Authorization", "Bearer $token")
                     }
-                    sb.toString()
-                }.orEmpty()
-                HttpResult(code, body, remaining)
-            } finally {
-                conn.disconnect()
+                }
+                try {
+                    val code = conn.responseCode
+                    val remaining = conn.getHeaderField("X-RateLimit-Remaining")?.trim().orEmpty()
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(4096)
+                        while (sb.length < 512 * 1024) {
+                            val n = reader.read(buf)
+                            if (n <= 0) break
+                            sb.append(buf, 0, n)
+                        }
+                        sb.toString()
+                    }.orEmpty()
+                    HttpResult(code, body, remaining)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                HttpResult(-1, "", "", ex.message ?: "Connection failed")
             }
-        } catch (ex: Exception) {
-            HttpResult(-1, "", "", ex.message ?: "Connection failed")
+
+            val shouldRetry = (lastResult.code == -1 ||
+                (lastResult.code != 429 && NetworkResilience.isTransientHttpStatus(lastResult.code))) &&
+                attempt + 1 < MAX_HTTP_RETRIES
+            if (!shouldRetry) return lastResult
+            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_000L))
         }
+        return lastResult
     }
 
     private fun decodeGitHubContentsBase64(apiResponse: String): String = runCatching {

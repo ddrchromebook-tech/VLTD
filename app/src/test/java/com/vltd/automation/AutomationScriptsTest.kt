@@ -29,6 +29,9 @@ class AutomationScriptsTest {
     fun allScriptGeneratorsProduceNonEmptyIifes() {
         val scripts = listOf(
             AutomationScripts.isVahanIdleJs(),
+            AutomationScripts.installVahanResilienceHookJs(),
+            AutomationScripts.recoverFromVahanAjaxErrorJs(),
+            AutomationScripts.detectProxyErrorPageJs(),
             AutomationScripts.vahanKeepAliveJs(),
             AutomationScripts.readVahanErrorsJs(),
             AutomationScripts.dismissPrimeFacesMessageDlgJs(),
@@ -140,6 +143,30 @@ class AutomationScriptsTest {
         val clickUpload = AutomationScripts.clickUploadFitmentButtonJs()
         assertTrue(clickUpload.contains("getElementById('out_pnl')"))
         assertTrue(clickUpload.contains(".ui-fileupload"))
+    }
+
+    @Test
+    fun vahanResilienceAndKeepAliveScriptsHandle502WithoutTouchingCaptcha() {
+        val hook = AutomationScripts.installVahanResilienceHookJs()
+        assertTrue(hook.contains("jsf.ajax.addOnError"))
+        assertTrue(hook.contains("ajaxError.vltdResilience"))
+        assertTrue(hook.contains("XMLHttpRequest"))
+        assertTrue(hook.contains("onVahanAjaxError"))
+        assertTrue(hook.contains("isCaptchaImage"))
+        assertTrue(hook.contains("PrimeFaces.ajax.Queue"))
+
+        val recover = AutomationScripts.recoverFromVahanAjaxErrorJs()
+        assertTrue(recover.contains(".ui-blockui"))
+        assertTrue(recover.contains("PrimeFaces.ajax.Queue"))
+
+        val proxyDetect = AutomationScripts.detectProxyErrorPageJs()
+        assertTrue(proxyDetect.contains("javax.faces.ViewState"))
+        assertTrue(proxyDetect.contains("502"))
+
+        val keepAlive = AutomationScripts.vahanKeepAliveJs()
+        assertTrue("Keep-alive must NOT treat 5xx as session expiry", keepAlive.contains("transient_http_"))
+        assertTrue(keepAlive.contains("st >= 500"))
+        assertTrue(keepAlive.contains("st === 401 || st === 403"))
     }
 
     private fun assertBalancedJsDelimiters(label: String, js: String) {

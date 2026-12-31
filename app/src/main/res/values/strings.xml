@@ -108,7 +108,7 @@
     <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
 
     <!-- Tab 3: Settings -->
-    <string name="section_app_updates_default">App Updates (v1.3.1)</string>
+    <string name="section_app_updates_default">App Updates (v1.3.2)</string>
     <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
     <string name="btn_clear_github_token">Clear Token</string>
     <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>

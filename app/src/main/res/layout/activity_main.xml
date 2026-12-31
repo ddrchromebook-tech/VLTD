@@ -575,13 +575,35 @@
                                 android:orientation="vertical"
                                 android:padding="14dp">
 
-                                <TextView
-                                    android:layout_width="wrap_content"
+                                <LinearLayout
+                                    android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/section_activation_input"
-                                    android:textColor="@color/vltd_text"
-                                    android:textSize="15sp"
-                                    android:textStyle="bold" />
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="@string/section_activation_input"
+                                        android:textColor="@color/vltd_text"
+                                        android:textSize="15sp"
+                                        android:textStyle="bold" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnActVehiclePaste"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/btn_paste" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnActClearAll"
+                                        style="@style/Widget.Material3.Button.TextButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/btn_clear" />
+                                </LinearLayout>
 
                                 <com.google.android.material.textfield.TextInputLayout
                                     style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -1647,6 +1669,7 @@
 
         <!-- Persistent compact live status strip (exact CGM 13sp style) -->
         <View
+            android:id="@+id/dividerStatusTop"
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="@color/vltd_outline" />
@@ -1665,6 +1688,7 @@
             android:textSize="13sp" />
 
         <View
+            android:id="@+id/dividerStatusBottom"
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="@color/vltd_outline_subtle" />

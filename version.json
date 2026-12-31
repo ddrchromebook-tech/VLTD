@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "1.3.1",
-  "title": "VLTD Automation v1.3.1",
-  "changelog": "- Opens Vahan Login page (welcome.xhtml) directly by default when logged out, and automatically redirects away from 'Your session expired' (sessionExpire.xhtml) straight to Login\n- Simplified Browser top bar: replaced Back, Fwd, and Home with a 1-tap Login button (Login | Reload | Shot | Go Automate)\n- Added encrypted Vahan Portal Login (Auto-Fill) in Settings + quick save dialog when tapping Login: saves User ID & Password securely on-device, auto-fills welcome.xhtml with Parivahan checkit() double-hash protection, and focuses CAPTCHA directly",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.1/VLTD-Automation-v1.3.1.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.1"
+  "versionCode": 9,
+  "versionName": "1.3.2",
+  "title": "VLTD Automation v1.3.2",
+  "changelog": "- Fixed credentials getting wiped after APK updates: switched to CGM's direct Android Keystore AES-256-GCM vault with synchronized .commit() persistence & zero destructive resets (plus automatic one-time migration)\n- Fixed 'GPSBull Send Command panel not ready (NO_CMD_SET)' & fully automated mobile ACTV OTA flow: added support for GPSBull's mobile Mantine button controls, Drawer/Sheet pickers, Send/Recent tabs, and mobile ack ✓ cards\n- Fixed Fitment Receipt PDF auto-capture: added action=certprnt POST support, window.print() hook, and direct HTML-to-A4 PDF rendering when Vahan opens a printable HTML receipt\n- Fixed 7/7 final activation timing so Customer Name & Mobile fill cleanly on the first try\n- Added Vehicle-only Paste and full Clear buttons to the Activation & GPSBull OTA Input card\n- Fixed OTP entry screen fit: hides bottom nav/status footer while typing in Browser and injects responsive mobile CSS for PrimeFaces OTP dialogs",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.2/VLTD-Automation-v1.3.2.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.2"
 }

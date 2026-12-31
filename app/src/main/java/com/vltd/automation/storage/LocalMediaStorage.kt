@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.pdf.PdfDocument
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -410,6 +411,72 @@ class LocalMediaStorage(context: Context) {
     }
 
     /**
+     * Renders a printable HTML Fitment Receipt / Certificate currently displayed in the WebView
+     * into a crisp multi-page A4 PDF (%PDF-1.4) and saves it as Fitment_Receipt_<VEHICLE_NO>.pdf.
+     */
+    suspend fun captureWebViewAsReceiptPdf(
+        webView: WebView,
+        vehicleNo: String
+    ): Result<SavedFileEntry> {
+        return try {
+            val pdfBytes = withContext(Dispatchers.Main) {
+                val viewW = webView.width.takeIf { it > 0 }
+                    ?: appContext.resources.displayMetrics.widthPixels.coerceAtLeast(360)
+                val density = appContext.resources.displayMetrics.density.coerceAtLeast(1f)
+                @Suppress("DEPRECATION")
+                val scaleFactor = webView.scale.takeIf { it > 0.1f } ?: density
+                val contentHeightPx = (webView.contentHeight * scaleFactor).toInt()
+                    .coerceAtLeast(webView.height.coerceAtLeast(640))
+                    .coerceAtMost(MAX_HTML_PDF_HEIGHT_PX)
+
+                // A4 at 72 DPI: 595 x 842 pt, rendered at 2x scale (1190 x 1684 px) for crisp text
+                val pageW = 1190
+                val pageH = 1684
+                val margin = 36f
+                val drawW = pageW - (margin * 2f)
+                val drawH = pageH - (margin * 2f)
+                val scaleToPage = drawW / viewW.toFloat()
+                val sliceHeightSrc = (drawH / scaleToPage).toInt().coerceAtLeast(200)
+                val pageCount = ((contentHeightPx + sliceHeightSrc - 1) / sliceHeightSrc).coerceIn(1, 6)
+
+                val savedScrollX = webView.scrollX
+                val savedScrollY = webView.scrollY
+                val doc = PdfDocument()
+                try {
+                    for (p in 0 until pageCount) {
+                        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, p + 1).create()
+                        val page = doc.startPage(pageInfo)
+                        val canvas = page.canvas
+                        canvas.drawColor(Color.WHITE)
+                        val srcTop = p * sliceHeightSrc
+                        canvas.save()
+                        canvas.clipRect(margin, margin, pageW - margin, pageH - margin)
+                        canvas.translate(margin, margin - (srcTop * scaleToPage))
+                        canvas.scale(scaleToPage, scaleToPage)
+                        webView.scrollTo(0, 0)
+                        webView.draw(canvas)
+                        canvas.restore()
+                        doc.finishPage(page)
+                    }
+                    ByteArrayOutputStream().use { out ->
+                        doc.writeTo(out)
+                        out.toByteArray()
+                    }
+                } finally {
+                    doc.close()
+                    webView.scrollTo(savedScrollX, savedScrollY)
+                }
+            }
+            Result.success(saveReceiptPdfBytes(pdfBytes, vehicleNo))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(t)
+        }
+    }
+
+    /**
      * Saves PDF bytes locally with filename ALWAYS ending in _<VEHICLE_NO>.pdf.
      */
     suspend fun saveReceiptPdfBytes(
@@ -657,6 +724,7 @@ class LocalMediaStorage(context: Context) {
         private const val MAX_REDIRECTS = 5
         private const val MAX_DOWNLOAD_ATTEMPTS = 3
         private const val MAX_SCREENSHOT_DIMENSION = 2048
+        private const val MAX_HTML_PDF_HEIGHT_PX = 10_000
         private const val PIXEL_COPY_TIMEOUT_MS = 3_000L
         private val screenshotSeq = AtomicInteger(0)
 

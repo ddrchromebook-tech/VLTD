@@ -364,6 +364,41 @@ object AutomationScripts {
                 }
             } catch (ignore) {}
 
+            // Mobile-fit responsive styling for PrimeFaces OTP / Save / Activation dialogs so everything fits above keyboard
+            try {
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (vp) {
+                    vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes');
+                }
+                if (!document.getElementById('vltd-mobile-fit')) {
+                    var stEl = document.createElement('style');
+                    stEl.id = 'vltd-mobile-fit';
+                    stEl.textContent =
+                        '.ui-dialog { max-width: 96vw !important; width: auto !important; left: 2vw !important; right: 2vw !important; top: 8px !important; max-height: 86vh !important; box-sizing: border-box !important; } ' +
+                        '.ui-dialog .ui-dialog-content { max-height: 74vh !important; overflow-y: auto !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch !important; padding: 8px !important; box-sizing: border-box !important; } ' +
+                        '.ui-dialog input[type="text"], .ui-dialog input[type="password"], .ui-dialog input[type="tel"], .ui-dialog input[type="number"] { max-width: 100% !important; box-sizing: border-box !important; } ' +
+                        '.ui-dialog table { max-width: 100% !important; } ' +
+                        '#dialogOtpVerify, #dialogOtpVerifyIccid { max-width: 96vw !important; width: 96vw !important; left: 2vw !important; top: 8px !important; }';
+                    (document.head || document.documentElement).appendChild(stEl);
+                }
+                document.addEventListener('focusin', function(ev) {
+                    var t = ev && ev.target;
+                    if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA' && t.tagName !== 'SELECT')) return;
+                    setTimeout(function() {
+                        try {
+                            var dlg = t.closest ? t.closest('.ui-dialog') : null;
+                            if (dlg) {
+                                dlg.style.top = '6px';
+                                dlg.style.left = '2vw';
+                                dlg.style.right = '2vw';
+                                dlg.style.maxWidth = '96vw';
+                            }
+                            t.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        } catch (ignore) {}
+                    }, 220);
+                }, true);
+            } catch (ignore) {}
+
             return 'INSTALLED';
         })();
     """.trimIndent()
@@ -1605,7 +1640,34 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
-    // ==================== GPSBULL OTA PORTAL (React + Mantine UI) ====================
+    // ==================== GPSBULL OTA PORTAL (React + Mantine Desktop & Mobile UI) ====================
+
+    /**
+     * Switches between 'send' and 'recent' tabs on GPSBull's mobile SegmentedControl (no-op on desktop).
+     */
+    fun gpsBullSelectTabJs(tabValue: String): String = """
+        (function() {
+            var target = ${q(tabValue.trim().lowercase())};
+            var radio = document.querySelector('input[type="radio"][value="' + target + '"]');
+            if (radio) {
+                if (radio.checked) return 'ALREADY_ON_TAB';
+                var lbl = radio.id ? document.querySelector('label[for="' + radio.id + '"]') : null;
+                if (!lbl && radio.closest) lbl = radio.closest('label');
+                if (lbl) lbl.click();
+                else radio.click();
+                return 'SWITCHED';
+            }
+            var labels = document.querySelectorAll('.mantine-SegmentedControl-label, [role="tab"]');
+            for (var i = 0; i < labels.length; i++) {
+                var txt = (labels[i].innerText || labels[i].textContent || '').trim().toLowerCase();
+                if (txt === target || txt.indexOf(target + ' ') === 0 || txt.indexOf(target + '(') === 0) {
+                    labels[i].click();
+                    return 'SWITCHED';
+                }
+            }
+            return 'NO_TABS';
+        })();
+    """.trimIndent()
 
     fun checkGpsBullStateJs(): String = """
         (function() {
@@ -1633,6 +1695,8 @@ object AutomationScripts {
             } catch (e) {}
 
             var imeiTa = document.querySelector('textarea[placeholder*="Paste IMEIs" i], textarea[placeholder*="IMEI" i]');
+            var segSend = document.querySelector('input[type="radio"][value="send"]');
+            var segRecent = document.querySelector('input[type="radio"][value="recent"]');
             var passInput = document.querySelector('input[type="password"]');
             var errorAlert = '';
             var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
@@ -1648,7 +1712,8 @@ object AutomationScripts {
             return JSON.stringify({
                 hasJwt: hasJwt,
                 jwtExpired: jwtExpired,
-                hasSendPanel: isVis(imeiTa),
+                hasSendPanel: isVis(imeiTa) || !!segSend,
+                isMobileSegmented: !!(segSend && segRecent),
                 hasLoginForm: isVis(passInput),
                 errorAlert: errorAlert,
                 origin: window.location.origin || '',
@@ -1723,27 +1788,71 @@ object AutomationScripts {
 
     fun gpsBullFillImeiAndOpenCommandSetJs(imei: String): String = """
         (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            function findControlByLabel(re) {
+                var labels = document.querySelectorAll('label');
+                for (var i = 0; i < labels.length; i++) {
+                    var txt = (labels[i].innerText || labels[i].textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!re.test(txt)) continue;
+                    var htmlFor = labels[i].htmlFor || labels[i].getAttribute('for');
+                    if (htmlFor) {
+                        var byFor = document.getElementById(htmlFor);
+                        if (byFor && isVis(byFor)) return byFor;
+                    }
+                    var wrap = labels[i].closest ? labels[i].closest('.mantine-InputWrapper-root, div') : labels[i].parentElement;
+                    if (wrap) {
+                        var ctrl = wrap.querySelector('button[aria-haspopup="dialog"], button.mantine-Input-input, input[placeholder], input[role="combobox"], button');
+                        if (ctrl && isVis(ctrl)) return ctrl;
+                    }
+                }
+                return null;
+            }
+
             var ta = document.querySelector('textarea[placeholder*="Paste IMEIs" i], textarea[placeholder*="IMEI" i]');
-            if (!ta) return 'NO_IMEI_BOX';
+            if (!ta || !isVis(ta)) return 'NO_IMEI_BOX';
             var nativeTaSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
             nativeTaSetter.call(ta, ${q(imei.trim())});
             ta.dispatchEvent(new Event('input', { bubbles: true }));
             ta.dispatchEvent(new Event('change', { bubbles: true }));
 
-            var cmdInput = document.querySelector('input[placeholder*="Pick a saved set" i]');
-            if (!cmdInput) return 'NO_CMD_SET';
-            var norm = (cmdInput.value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-            if (norm === 'vltd activation') {
+            var cmdCtrl = document.querySelector('input[placeholder*="Pick a saved set" i], input[placeholder*="command set" i]') ||
+                findControlByLabel(/command\s*set/i);
+            if (!cmdCtrl) {
+                var btns = document.querySelectorAll('button[aria-haspopup="dialog"], button.mantine-Input-input');
+                for (var b = 0; b < btns.length; b++) {
+                    if (!isVis(btns[b])) continue;
+                    var bt = (btns[b].innerText || btns[b].textContent || '').trim().toLowerCase();
+                    if (bt.indexOf('pick a saved set') !== -1 || bt.indexOf('vltd activation') !== -1 || bt.indexOf('loading') !== -1) {
+                        cmdCtrl = btns[b];
+                        break;
+                    }
+                }
+            }
+            if (!cmdCtrl) return 'NO_CMD_SET';
+            if (cmdCtrl.disabled) return 'LOADING';
+
+            var curVal = ((cmdCtrl.tagName === 'INPUT' ? cmdCtrl.value : (cmdCtrl.innerText || cmdCtrl.textContent)) || '')
+                .trim().replace(/\s+/g, ' ').toLowerCase();
+            if (curVal.indexOf('loading') !== -1) return 'LOADING';
+            if (curVal === 'vltd activation') {
                 return 'ALREADY_VLTD_ACTIVATION';
             }
-            cmdInput.click();
+            cmdCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            cmdCtrl.click();
             return 'OPENED_CMD_SET';
         })();
     """.trimIndent()
 
     /**
-     * Clicks an option inside a VISIBLE Mantine [role="listbox"] portal only, guarding against
-     * Mantine's default allowDeselect=true when an option is already selected.
+     * Clicks an option inside EITHER a Desktop Mantine [role="listbox"] OR a Mobile Mantine
+     * Drawer/Modal Sheet ([role="dialog"], .mantine-Drawer-content, .mantine-Modal-content).
      */
     fun gpsBullClickListboxOptionJs(
         optionValue: String,
@@ -1764,6 +1873,7 @@ object AutomationScripts {
             var targetTxt = ${q(optionText.trim().lowercase())};
             var altTxt = ${q(altText.trim().lowercase())};
 
+            // 1. Desktop Mantine [role="listbox"]
             var listboxes = document.querySelectorAll('[role="listbox"]');
             var visibleCount = 0;
             for (var lbIdx = 0; lbIdx < listboxes.length; lbIdx++) {
@@ -1792,21 +1902,84 @@ object AutomationScripts {
                     }
                 }
             }
+
+            // 2. Mobile Mantine BottomSheet / Drawer / Modal picker (ei component)
+            var dialogs = document.querySelectorAll('[role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
+            for (var dIdx = 0; dIdx < dialogs.length; dIdx++) {
+                var dlg = dialogs[dIdx];
+                if (!isVis(dlg)) continue;
+                visibleCount++;
+                var items = dlg.querySelectorAll('button, [role="button"], [role="option"], .mantine-UnstyledButton-root');
+                for (var j = 0; j < items.length; j++) {
+                    var it = items[j];
+                    if (!isVis(it) || it.disabled) continue;
+                    var itTxt = (it.innerText || it.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                    if (!itTxt) continue;
+                    if ((targetTxt && itTxt === targetTxt) ||
+                        (altTxt && itTxt === altTxt) ||
+                        (targetTxt && itTxt.indexOf(targetTxt) !== -1 && itTxt.length <= targetTxt.length + 12)) {
+                        it.scrollIntoView({ behavior: 'instant', block: 'center' });
+                        it.click();
+                        return 'SELECTED';
+                    }
+                }
+            }
+
             return visibleCount === 0 ? 'NO_VISIBLE_LISTBOX' : 'OPTION_NOT_FOUND';
         })();
     """.trimIndent()
 
     fun gpsBullOpenStateSelectJs(targetState: String, altState: String = ""): String = """
         (function() {
-            var stateInput = document.querySelector('input[placeholder*="Select state" i]');
-            if (!stateInput) return 'NO_STATE_INPUT';
-            var cur = (stateInput.value || '').trim().toLowerCase();
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
             var t1 = ${q(targetState.trim().lowercase())};
             var t2 = ${q(altState.trim().lowercase())};
+
+            var stateCtrl = document.querySelector('input[placeholder*="Select state" i]');
+            if (!stateCtrl || !isVis(stateCtrl)) {
+                var labels = document.querySelectorAll('label');
+                for (var i = 0; i < labels.length; i++) {
+                    var ltxt = (labels[i].innerText || labels[i].textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!/^\s*state\b/i.test(ltxt)) continue;
+                    var htmlFor = labels[i].htmlFor || labels[i].getAttribute('for');
+                    if (htmlFor) {
+                        var byFor = document.getElementById(htmlFor);
+                        if (byFor && isVis(byFor)) { stateCtrl = byFor; break; }
+                    }
+                    var wrap = labels[i].closest ? labels[i].closest('.mantine-InputWrapper-root, div') : labels[i].parentElement;
+                    if (wrap) {
+                        var c = wrap.querySelector('button[aria-haspopup="dialog"], button.mantine-Input-input, input, button');
+                        if (c && isVis(c)) { stateCtrl = c; break; }
+                    }
+                }
+            }
+            if (!stateCtrl || !isVis(stateCtrl)) {
+                var btns = document.querySelectorAll('button[aria-haspopup="dialog"], button.mantine-Input-input');
+                for (var b = 0; b < btns.length; b++) {
+                    if (!isVis(btns[b])) continue;
+                    var bt = (btns[b].innerText || btns[b].textContent || '').trim().toLowerCase();
+                    if (bt.indexOf('select state') !== -1 || bt === t1 || (t2 && bt === t2)) {
+                        stateCtrl = btns[b];
+                        break;
+                    }
+                }
+            }
+            if (!stateCtrl || !isVis(stateCtrl)) return 'NO_STATE_INPUT';
+
+            var cur = ((stateCtrl.tagName === 'INPUT' ? stateCtrl.value : (stateCtrl.innerText || stateCtrl.textContent)) || '')
+                .trim().toLowerCase();
             if (cur === t1 || (t2 && cur === t2)) {
                 return 'ALREADY_SELECTED';
             }
-            stateInput.click();
+            stateCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            stateCtrl.click();
             return 'OPENED_STATE';
         })();
     """.trimIndent()
@@ -1867,54 +2040,72 @@ object AutomationScripts {
 
     fun gpsBullClickRefreshRecentJs(): String = """
         (function() {
+            try { window.dispatchEvent(new Event('focus')); } catch (ignore) {}
             var btn = Array.from(document.querySelectorAll('button')).find(function(b) {
-                return (b.innerText || '').trim().toLowerCase() === 'refresh';
+                var txt = (b.innerText || b.textContent || '').trim().toLowerCase();
+                var aria = (b.getAttribute('aria-label') || b.getAttribute('title') || '').trim().toLowerCase();
+                return txt === 'refresh' || aria.indexOf('refresh') !== -1;
             });
             if (btn && !btn.disabled) {
                 btn.click();
                 return 'CLICKED';
             }
-            return btn ? 'BUSY' : 'NO_BTN';
+            return btn ? 'BUSY' : 'REFETCH_SIGNALLED';
         })();
     """.trimIndent()
 
     /**
-     * Snapshots existing Recent Commands rows matching (imei, code6) BEFORE clicking Send to Device,
-     * so polling ignores pre-existing completed/failed rows from earlier attempts.
+     * Snapshots existing Recent Commands across BOTH desktop tables AND mobile card lists (dc)
+     * BEFORE clicking Send to Device, so polling ignores pre-existing completed/failed rows.
      */
     fun gpsBullSnapshotRecentCommandsJs(imei: String, code6: String): String = """
         (function() {
-            function mapCols(table) {
-                var idx = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
-                if (!table) return idx;
-                var ths = table.querySelectorAll('thead th');
-                for (var i = 0; i < ths.length; i++) {
-                    var h = (ths[i].innerText || ths[i].textContent || '').trim().toLowerCase();
-                    if (/when|time|date|created/.test(h)) idx.when = i;
-                    else if (/imei|device/.test(h)) idx.imei = i;
-                    else if (/command|cmd|payload/.test(h)) idx.cmd = i;
-                    else if (/status|state/.test(h)) idx.status = i;
-                    else if (/ack|resp|reply|result/.test(h)) idx.ack = i;
-                }
-                return idx;
-            }
-
-            var table = document.querySelector('.mantine-datatable-table, table');
-            var cols = mapCols(table);
-            var rows = table ? table.querySelectorAll('tbody tr') : [];
             var targetImei = ${q(imei.trim())};
             var targetCode = ${q(code6.trim())};
             var whenKeys = [];
-            for (var i = 0; i < rows.length; i++) {
-                var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
-                    return (td.innerText || td.textContent || '').trim();
-                });
-                if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
-                var rowImei = cells[cols.imei] || '';
-                var rowCmd = cells[cols.cmd] || '';
-                if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
-                    var whenVal = cells[cols.when] || '';
-                    whenKeys.push(whenVal + '|' + rowImei + '|' + rowCmd);
+
+            var table = document.querySelector('.mantine-datatable-table, table');
+            if (table) {
+                var cols = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
+                var ths = table.querySelectorAll('thead th');
+                for (var hIdx = 0; hIdx < ths.length; hIdx++) {
+                    var h = (ths[hIdx].innerText || ths[hIdx].textContent || '').trim().toLowerCase();
+                    if (/when|time|date|created/.test(h)) cols.when = hIdx;
+                    else if (/imei|device/.test(h)) cols.imei = hIdx;
+                    else if (/command|cmd|payload/.test(h)) cols.cmd = hIdx;
+                    else if (/status|state/.test(h)) cols.status = hIdx;
+                    else if (/ack|resp|reply|result/.test(h)) cols.ack = hIdx;
+                }
+                var rows = table.querySelectorAll('tbody tr');
+                for (var i = 0; i < rows.length; i++) {
+                    var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
+                        return (td.innerText || td.textContent || '').trim();
+                    });
+                    if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
+                    var rowImei = cells[cols.imei] || '';
+                    var rowCmd = cells[cols.cmd] || '';
+                    if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
+                        var whenVal = cells[cols.when] || '';
+                        whenKeys.push(whenVal + '|' + rowImei + '|' + rowCmd);
+                    }
+                }
+            } else {
+                // Mobile card layout (dc cards under Recent tab)
+                var allEls = document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div');
+                var seenCards = [];
+                for (var c = 0; c < allEls.length; c++) {
+                    var el = allEls[c];
+                    var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!txt || txt.length > 420) continue;
+                    if (txt.indexOf(targetImei) === -1) continue;
+                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) continue;
+                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) continue;
+                    // Prefer leaf card (not wrapping parent container with multiple IMEIs)
+                    if (el.querySelector && el.querySelectorAll('div, span').length > 28) continue;
+                    if (seenCards.indexOf(txt) === -1) {
+                        seenCards.push(txt);
+                        whenKeys.push(txt.slice(0, 120));
+                    }
                 }
             }
             return JSON.stringify({
@@ -1925,8 +2116,8 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Reads ONLY a newly created Recent Commands row (compared against preSnapshotJson),
-     * with dynamic thead column mapping and strict \bOK\b ACK check excluding NOT OK / NOK / ERROR.
+     * Reads ONLY a newly created Recent Commands row/card (compared against preSnapshotJson)
+     * across BOTH desktop tables AND mobile cards (`dc`: `completed` + `ack ✓` / `\bOK\b`).
      */
     fun gpsBullReadNewRecentCommandStatusJs(
         imei: String,
@@ -1942,46 +2133,69 @@ object AutomationScripts {
                 (snap.whenKeys || []).forEach(function(k) { preKeys[k] = true; });
             } catch (e) {}
 
-            function mapCols(table) {
-                var idx = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
-                if (!table) return idx;
-                var ths = table.querySelectorAll('thead th');
-                for (var i = 0; i < ths.length; i++) {
-                    var h = (ths[i].innerText || ths[i].textContent || '').trim().toLowerCase();
-                    if (/when|time|date|created/.test(h)) idx.when = i;
-                    else if (/imei|device/.test(h)) idx.imei = i;
-                    else if (/command|cmd|payload/.test(h)) idx.cmd = i;
-                    else if (/status|state/.test(h)) idx.status = i;
-                    else if (/ack|resp|reply|result/.test(h)) idx.ack = i;
-                }
-                return idx;
-            }
-
-            var table = document.querySelector('.mantine-datatable-table, table');
-            var cols = mapCols(table);
-            var rows = table ? table.querySelectorAll('tbody tr') : [];
             var targetImei = ${q(imei.trim())};
             var targetCode = ${q(code6.trim())};
             var matches = [];
 
-            for (var i = 0; i < rows.length; i++) {
-                var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
-                    return (td.innerText || td.textContent || '').trim();
-                });
-                if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
-                var rowImei = cells[cols.imei] || '';
-                var rowCmd = cells[cols.cmd] || '';
-                if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
-                    var rowWhen = cells[cols.when] || '';
-                    var rowStatus = (cells[cols.status] || '').toLowerCase();
-                    var rowAck = (cells.length > cols.ack ? cells[cols.ack] : '') || '';
+            var table = document.querySelector('.mantine-datatable-table, table');
+            if (table) {
+                var cols = { when: 0, imei: 1, cmd: 2, status: 3, ack: 5 };
+                var ths = table.querySelectorAll('thead th');
+                for (var hIdx = 0; hIdx < ths.length; hIdx++) {
+                    var h = (ths[hIdx].innerText || ths[hIdx].textContent || '').trim().toLowerCase();
+                    if (/when|time|date|created/.test(h)) cols.when = hIdx;
+                    else if (/imei|device/.test(h)) cols.imei = hIdx;
+                    else if (/command|cmd|payload/.test(h)) cols.cmd = hIdx;
+                    else if (/status|state/.test(h)) cols.status = hIdx;
+                    else if (/ack|resp|reply|result/.test(h)) cols.ack = hIdx;
+                }
+                var rows = table.querySelectorAll('tbody tr');
+                for (var i = 0; i < rows.length; i++) {
+                    var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
+                        return (td.innerText || td.textContent || '').trim();
+                    });
+                    if (cells.length <= Math.max(cols.imei, cols.cmd, cols.status)) continue;
+                    var rowImei = cells[cols.imei] || '';
+                    var rowCmd = cells[cols.cmd] || '';
+                    if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
+                        var rowWhen = cells[cols.when] || '';
+                        var rowStatus = (cells[cols.status] || '').toLowerCase();
+                        var rowAck = (cells.length > cols.ack ? cells[cols.ack] : '') || '';
+                        matches.push({
+                            when: rowWhen,
+                            imei: rowImei,
+                            command: rowCmd,
+                            status: rowStatus,
+                            ackText: rowAck.trim(),
+                            key: rowWhen + '|' + rowImei + '|' + rowCmd
+                        });
+                    }
+                }
+            } else {
+                // Mobile card layout (dc cards under Recent tab)
+                var allEls = document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div');
+                var seenCards = [];
+                for (var c = 0; c < allEls.length; c++) {
+                    var el = allEls[c];
+                    var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!txt || txt.length > 420) continue;
+                    if (txt.indexOf(targetImei) === -1) continue;
+                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) continue;
+                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) continue;
+                    if (el.querySelector && el.querySelectorAll('div, span').length > 28) continue;
+                    if (seenCards.indexOf(txt) !== -1) continue;
+                    seenCards.push(txt);
+                    var lower = txt.toLowerCase();
+                    var stVal = lower.indexOf('completed') !== -1 ? 'completed' :
+                        (lower.indexOf('fail') !== -1 ? 'failed' :
+                            (lower.indexOf('sent') !== -1 ? 'sent' : 'queued'));
                     matches.push({
-                        when: rowWhen,
-                        imei: rowImei,
-                        command: rowCmd,
-                        status: rowStatus,
-                        ackText: rowAck.trim(),
-                        key: rowWhen + '|' + rowImei + '|' + rowCmd
+                        when: '',
+                        imei: targetImei,
+                        command: targetCode,
+                        status: stVal,
+                        ackText: txt,
+                        key: txt.slice(0, 120)
                     });
                 }
             }
@@ -2003,13 +2217,16 @@ object AutomationScripts {
             }
 
             var okRe = /\bOK\b/i;
+            var ackTick = picked.ackText.indexOf('ack ✓') !== -1 || picked.ackText.indexOf('ack\u2713') !== -1;
+            var ackCross = picked.ackText.indexOf('ack ✗') !== -1 || picked.ackText.indexOf('ack\u2717') !== -1;
             var badAckRe = /\b(NOT\s*OK|NOK|FAIL(?:ED)?|ERROR|INVALID|DENIED|TIMEOUT)\b/i;
             var isOk = picked.status.indexOf('completed') !== -1 &&
-                okRe.test(picked.ackText) &&
+                !ackCross &&
+                (ackTick || okRe.test(picked.ackText)) &&
                 !badAckRe.test(picked.ackText);
             var isFailed = picked.status.indexOf('fail') !== -1 ||
                 picked.status.indexOf('error') !== -1 ||
-                (picked.status.indexOf('completed') !== -1 && badAckRe.test(picked.ackText));
+                (picked.status.indexOf('completed') !== -1 && (ackCross || badAckRe.test(picked.ackText)));
 
             return JSON.stringify({
                 found: true,
@@ -2028,7 +2245,8 @@ object AutomationScripts {
     // ==================== WORKFLOW 3: RECEIPT DOWNLOAD & LETTER UPLOAD ====================
 
     /**
-     * Installs window.open hook on fitmentReceipt.xhtml to capture popup certificate URLs.
+     * Installs window.open AND window.print hooks on fitmentReceipt.xhtml to capture both
+     * popup certificate URLs and HTML window.print() Fitment Receipts cleanly.
      */
     fun installReceiptInterceptorJs(): String = """
         (function() {
@@ -2045,7 +2263,72 @@ object AutomationScripts {
                 } catch (e) {}
                 return origOpen ? origOpen.apply(window, arguments) : null;
             };
+            var origPrint = window.print;
+            window.print = function() {
+                try {
+                    if (window.AndroidBridge && window.AndroidBridge.onReceiptPrintRequested) {
+                        window.AndroidBridge.onReceiptPrintRequested(window.location.href);
+                    }
+                } catch (e) {}
+                if (origPrint) {
+                    try { return origPrint.apply(window, arguments); } catch (ignore) {}
+                }
+            };
             return 'HOOKED';
+        })();
+    """.trimIndent()
+
+    /**
+     * Detects whether Vahan rendered a printable HTML Fitment Receipt / Certificate on the current
+     * page (either navigated to a certificate view or opened a print dialog).
+     */
+    fun checkPrintableReceiptPageJs(): String = """
+        (function() {
+            var url = (window.location.href || '').toLowerCase();
+            var onSearchForm = url.indexOf('fitmentreceipt.xhtml') !== -1 && !!document.getElementById('kitserial');
+            var bodyTxt = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ').trim();
+            var looksReceipt = /fitment\s*(certificate|receipt)|vehicle\s*location\s*tracking\s*device|certificate\s*no|vltd\s*serial/i.test(bodyTxt) &&
+                bodyTxt.length > 200;
+            var hasPrintDialog = false;
+            var dlgs = document.querySelectorAll('.ui-dialog');
+            for (var i = 0; i < dlgs.length; i++) {
+                var st = window.getComputedStyle(dlgs[i]);
+                if (st && st.display !== 'none' && st.visibility !== 'hidden' && dlgs[i].id !== 'primefacesmessagedlg' && dlgs[i].id !== 'ajaxStatusPanel') {
+                    var dt = (dlgs[i].innerText || '').toLowerCase();
+                    if (dt.indexOf('fitment') !== -1 || dt.indexOf('certificate') !== -1 || dt.indexOf('print') !== -1) {
+                        hasPrintDialog = true;
+                        break;
+                    }
+                }
+            }
+            return JSON.stringify({
+                isPrintableHtml: (!onSearchForm && looksReceipt) || hasPrintDialog,
+                onSearchForm: onSearchForm,
+                url: window.location.href || ''
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Temporarily hides Print/Back/Close toolbar buttons while rendering an HTML Fitment Receipt
+     * page into a clean A4 PDF, then restores them afterwards.
+     */
+    fun toggleReceiptPrintCssJs(hideChrome: Boolean): String = """
+        (function() {
+            var id = 'vltd-receipt-print-clean';
+            var existing = document.getElementById(id);
+            if (${if (hideChrome) "true" else "false"}) {
+                if (!existing) {
+                    var st = document.createElement('style');
+                    st.id = id;
+                    st.textContent = 'button, input[type="button"], input[type="submit"], .navbar, .ui-menubar, .no-print { display: none !important; } body { background: #fff !important; }';
+                    (document.head || document.documentElement).appendChild(st);
+                }
+            } else if (existing && existing.parentNode) {
+                existing.parentNode.removeChild(existing);
+            }
+            return 'OK';
         })();
     """.trimIndent()
 
@@ -2228,6 +2511,7 @@ object AutomationScripts {
                     }
                     if (btn && btn.name) {
                         params.set(btn.name, btn.value || btn.name);
+                        params.set('action', 'certprnt');
                     }
 
                     var actionUrl = form.getAttribute('action')

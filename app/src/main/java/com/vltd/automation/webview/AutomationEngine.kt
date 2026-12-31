@@ -89,6 +89,9 @@ class AutomationEngine(
     private var pendingReceiptBytesDeferred: CompletableDeferred<Result<ByteArray>>? = null
 
     @Volatile
+    private var pendingReceiptPrintDeferred: CompletableDeferred<String>? = null
+
+    @Volatile
     private var pendingAutoUploadDeferred: CompletableDeferred<Unit>? = null
 
     @Volatile
@@ -193,6 +196,10 @@ class AutomationEngine(
 
     fun onReceiptTransferFailed(reason: String) {
         pendingReceiptBytesDeferred?.complete(Result.failure(IllegalStateException(reason.ifBlank { "PDF transfer failed" })))
+    }
+
+    fun notifyReceiptPrintRequested(url: String) {
+        pendingReceiptPrintDeferred?.complete(url)
     }
 
     fun notifyAutoUploadFileConsumed() {
@@ -1304,10 +1311,35 @@ class AutomationEngine(
             return false
         }
 
-        // Step 1: Fill IMEI & open Command Set dropdown
+        // Refresh state after potential login & snapshot Recent Commands BEFORE sending (mobile switches tab briefly)
+        st = waitForGpsBullReady(4_000L) ?: st
+        val isMobileSegmented = st?.optBoolean("isMobileSegmented") == true
+        var preSnapshotJson = "{}"
+        if (isMobileSegmented) {
+            evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("recent"))
+            delay(750)
+            preSnapshotJson = evalJs(
+                gpsBullWebView,
+                AutomationScripts.gpsBullSnapshotRecentCommandsJs(cleanImei, cleanCode)
+            ).ifBlank { "{}" }
+            evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("send"))
+            delay(400)
+        }
+
+        // Step 1: Fill IMEI & open Command Set (polls up to 8s for async command-set load & mobile button render)
         listener.onStatus("OTA 1/4 Setting IMEI & VLTD Activation...", BannerSeverity.RUNNING, true)
-        val step1 = evalJs(gpsBullWebView, AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs(cleanImei))
-        if (step1 == "NO_IMEI_BOX" || step1 == "NO_CMD_SET") {
+        var step1 = "NO_CMD_SET"
+        val cmdDeadline = System.currentTimeMillis() + 8_000L
+        while (System.currentTimeMillis() < cmdDeadline) {
+            currentCoroutineContext().ensureActive()
+            step1 = evalJs(gpsBullWebView, AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs(cleanImei))
+            if (step1 == "OPENED_CMD_SET" || step1 == "ALREADY_VLTD_ACTIVATION") break
+            if (step1 == "NO_IMEI_BOX" && isMobileSegmented) {
+                evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("send"))
+            }
+            delay(350)
+        }
+        if (step1 != "OPENED_CMD_SET" && step1 != "ALREADY_VLTD_ACTIVATION") {
             listener.onStatus("GPSBull Send Command panel not ready ($step1).", BannerSeverity.ERROR, false)
             return false
         }
@@ -1322,10 +1354,10 @@ class AutomationEngine(
             }
         }
 
-        // Step 2: Wait for State input & select State = Gujrat (with Gujarat tolerance)
+        // Step 2: Wait for State control & select State = Gujrat (with Gujarat tolerance)
         listener.onStatus("OTA 2/4 Selecting State: $otaState...", BannerSeverity.RUNNING, true)
         var openState = "NO_STATE_INPUT"
-        val stateDeadline = System.currentTimeMillis() + 4_500L
+        val stateDeadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < stateDeadline) {
             currentCoroutineContext().ensureActive()
             openState = evalJs(gpsBullWebView, AutomationScripts.gpsBullOpenStateSelectJs(otaState, altOtaState))
@@ -1351,7 +1383,7 @@ class AutomationEngine(
         // Step 3: Fill 6-digit Unique Code & poll React 18 committed state for Send to 1 device enabled
         listener.onStatus("OTA 3/4 Entering ACTV code $cleanCode & verifying...", BannerSeverity.RUNNING, true)
         var codeFillRes = "NO_CODE_INPUT"
-        val codeDeadline = System.currentTimeMillis() + 3_000L
+        val codeDeadline = System.currentTimeMillis() + 4_000L
         while (System.currentTimeMillis() < codeDeadline) {
             currentCoroutineContext().ensureActive()
             codeFillRes = evalJs(gpsBullWebView, AutomationScripts.gpsBullFillUniqueCodeJs(cleanCode))
@@ -1364,7 +1396,7 @@ class AutomationEngine(
         }
 
         var verifyObj: JSONObject? = null
-        val readyDeadline = System.currentTimeMillis() + 3_000L
+        val readyDeadline = System.currentTimeMillis() + 3_500L
         while (System.currentTimeMillis() < readyDeadline) {
             currentCoroutineContext().ensureActive()
             delay(150)
@@ -1381,11 +1413,13 @@ class AutomationEngine(
             return false
         }
 
-        // Snapshot existing Recent Commands rows BEFORE clicking Send so stale rows are ignored!
-        val preSnapshotJson = evalJs(
-            gpsBullWebView,
-            AutomationScripts.gpsBullSnapshotRecentCommandsJs(cleanImei, cleanCode)
-        ).ifBlank { "{}" }
+        // Snapshot existing desktop Recent Commands rows right before Send
+        if (!isMobileSegmented) {
+            preSnapshotJson = evalJs(
+                gpsBullWebView,
+                AutomationScripts.gpsBullSnapshotRecentCommandsJs(cleanImei, cleanCode)
+            ).ifBlank { "{}" }
+        }
 
         val sendRes = evalJs(gpsBullWebView, AutomationScripts.gpsBullClickSendToDeviceJs())
         if (sendRes != "CLICKED") {
@@ -1393,7 +1427,13 @@ class AutomationEngine(
             return false
         }
 
-        // Step 4: Poll Recent Commands for a NEW row matching (imei, code6) until completed & OK (up to 90s)
+        // On mobile segmented view, switch to Recent tab after send queues so new command cards render
+        if (isMobileSegmented) {
+            delay(1_200L)
+            evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("recent"))
+        }
+
+        // Step 4: Poll Recent Commands for a NEW row/card matching (imei, code6) until completed & OK (up to 90s)
         val pollMs = prefs.pollIntervalSeconds.coerceAtLeast(3) * 1000L
         val deadline = System.currentTimeMillis() + 90_000L
         var attempt = 0
@@ -1405,7 +1445,7 @@ class AutomationEngine(
                 BannerSeverity.RUNNING,
                 isRunning = true
             )
-            delay(pollMs)
+            delay(if (attempt == 1) 2_500L else pollMs)
 
             // Detect mid-session JWT expiry / login redirect / Mantine error alert early
             val stateRaw = evalJs(gpsBullWebView, AutomationScripts.checkGpsBullStateJs())
@@ -1425,6 +1465,9 @@ class AutomationEngine(
                 return false
             }
 
+            if (isMobileSegmented) {
+                evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("recent"))
+            }
             evalJs(gpsBullWebView, AutomationScripts.gpsBullClickRefreshRecentJs())
             delay(1_200L)
 
@@ -1599,14 +1642,27 @@ class AutomationEngine(
             }
         }
 
-        // Step 2: Fill Customer Name & Mobile with anti-swap matching
-        val inpRaw = evalJs(
-            vahanWebView,
-            AutomationScripts.fillFinalActivationInputsJs(customerName.trim(), customerMobile.trim())
-        )
-        val inpObj = runCatching { JSONObject(inpRaw) }.getOrNull()
-        val nameOk = inpObj?.optBoolean("nameFilled", false) == true
-        val mobileOk = inpObj?.optBoolean("mobileFilled", false) == true
+        // Step 2: Poll briefly for Customer Name & Mobile inputs rendered by checkbox AJAX, then fill
+        val cleanName = customerName.trim()
+        val cleanMobile = customerMobile.trim()
+        var nameOk = false
+        var mobileOk = false
+        val inputDeadline = System.currentTimeMillis() + 4_000L
+        while (System.currentTimeMillis() < inputDeadline) {
+            currentCoroutineContext().ensureActive()
+            val inpRaw = evalJs(
+                vahanWebView,
+                AutomationScripts.fillFinalActivationInputsJs(cleanName, cleanMobile)
+            )
+            val inpObj = runCatching { JSONObject(inpRaw) }.getOrNull()
+            nameOk = nameOk || (inpObj?.optBoolean("nameFilled", false) == true)
+            mobileOk = mobileOk || (inpObj?.optBoolean("mobileFilled", false) == true)
+            val wantName = cleanName.isNotEmpty()
+            val wantMobile = cleanMobile.isNotEmpty()
+            if ((!wantName || nameOk) && (!wantMobile || mobileOk)) break
+            delay(350)
+            waitForVahanIdle(3_000L)
+        }
 
         if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
         val anyFilled = totalChecked > 0 || nameOk || mobileOk
@@ -1683,8 +1739,10 @@ class AutomationEngine(
 
         val receiptUrlDeferred = CompletableDeferred<ReceiptSignal>()
         val receiptBytesDeferred = CompletableDeferred<Result<ByteArray>>()
+        val receiptPrintDeferred = CompletableDeferred<String>()
         pendingReceiptUrlDeferred = receiptUrlDeferred
         pendingReceiptBytesDeferred = receiptBytesDeferred
+        pendingReceiptPrintDeferred = receiptPrintDeferred
 
         return try {
             listener.onStatus("3/3 Requesting Fitment Receipt for $targetVeh...", BannerSeverity.RUNNING, true)
@@ -1694,9 +1752,10 @@ class AutomationEngine(
                 return null
             }
 
-            // Poll concurrently for DownloadListener/popup URL, in-page bytes, embedded PDF, OR early Vahan errors
+            // Poll concurrently for DownloadListener/popup URL, in-page bytes, embedded PDF, printable HTML page, OR early Vahan errors
             var capturedUrl = ""
             var capturedSignal: ReceiptSignal? = null
+            var detectedPrintableHtml = false
             val waitDeadline = System.currentTimeMillis() + 10_000L
             while (System.currentTimeMillis() < waitDeadline) {
                 currentCoroutineContext().ensureActive()
@@ -1706,9 +1765,19 @@ class AutomationEngine(
                     capturedUrl = capturedSignal.url
                     break
                 }
+                if (receiptPrintDeferred.isCompleted) {
+                    detectedPrintableHtml = true
+                    break
+                }
                 val embedded = evalJs(vahanWebView, AutomationScripts.findEmbeddedPdfUrlJs())
                 if (embedded.isNotBlank()) {
                     capturedUrl = embedded
+                    break
+                }
+                val htmlCheckRaw = evalJs(vahanWebView, AutomationScripts.checkPrintableReceiptPageJs())
+                val htmlCheck = runCatching { JSONObject(htmlCheckRaw) }.getOrNull()
+                if (htmlCheck?.optBoolean("isPrintableHtml") == true) {
+                    detectedPrintableHtml = true
                     break
                 }
                 val errRaw = evalJs(vahanWebView, AutomationScripts.readVahanErrorsJs())
@@ -1795,8 +1864,23 @@ class AutomationEngine(
                         failWithScreenshot(targetVeh, errs.joinToString(" | "))
                         return null
                     }
-                    // Final legitimate fallback: replay JSF form POST in-page in case Print is a <p:fileDownload>
+                    // Final legitimate fallbacks: replay JSF form POST or render printable HTML receipt to A4 PDF
                     savedEntry = fetchReceiptViaInPageBridge("", targetVeh)
+                    if (savedEntry == null) {
+                        val lateHtmlRaw = evalJs(vahanWebView, AutomationScripts.checkPrintableReceiptPageJs())
+                        val lateHtml = runCatching { JSONObject(lateHtmlRaw) }.getOrNull()
+                        if (detectedPrintableHtml || lateHtml?.optBoolean("isPrintableHtml") == true) {
+                            listener.onStatus("Saving HTML Fitment Receipt as PDF for $targetVeh...", BannerSeverity.RUNNING, true)
+                            delay(500)
+                            evalJs(vahanWebView, AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true))
+                            delay(250)
+                            savedEntry = try {
+                                storage.captureWebViewAsReceiptPdf(vahanWebView, targetVeh).getOrNull()
+                            } finally {
+                                evalJs(vahanWebView, AutomationScripts.toggleReceiptPrintCssJs(hideChrome = false))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1821,6 +1905,7 @@ class AutomationEngine(
         } finally {
             if (pendingReceiptUrlDeferred === receiptUrlDeferred) pendingReceiptUrlDeferred = null
             if (pendingReceiptBytesDeferred === receiptBytesDeferred) pendingReceiptBytesDeferred = null
+            if (pendingReceiptPrintDeferred === receiptPrintDeferred) pendingReceiptPrintDeferred = null
         }
     }
 

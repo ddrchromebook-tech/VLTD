@@ -123,6 +123,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var vahanViewExpiredReloadCount: Int = 0
     private var lastVahanViewExpiredReloadMs: Long = 0L
     private var lastSessionExpireRedirectMs: Long = 0L
+    private var isImeVisible: Boolean = false
 
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
     @Volatile
@@ -394,6 +395,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             )
             val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0
+            isImeVisible = imeVisible
 
             binding.toolbar.setPadding(
                 toolbarInitLeft,
@@ -416,9 +418,27 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 if (imeVisible) bottomNavInitBottom else bottomNavInitBottom + sysAndCutout.bottom
             )
 
+            updateBrowserImeFocusMode(imeVisible)
+
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(binding.root)
+    }
+
+    /**
+     * When the soft keyboard opens on the Browser tab (e.g., entering OTP or CAPTCHA),
+     * temporarily hide bottomNav, status footer, and browser status text so the full
+     * PrimeFaces OTP dialog & submit button fit cleanly above the keyboard.
+     */
+    private fun updateBrowserImeFocusMode(imeVisible: Boolean) {
+        if (!::binding.isInitialized) return
+        val compactForBrowserIme = imeVisible && binding.tabBrowser.visibility == View.VISIBLE
+        val footerVis = if (compactForBrowserIme) View.GONE else View.VISIBLE
+        binding.bottomNav.visibility = footerVis
+        binding.tvLastStatus.visibility = footerVis
+        binding.dividerStatusTop.visibility = footerVis
+        binding.dividerStatusBottom.visibility = footerVis
+        binding.tvBrowserStatus.visibility = if (compactForBrowserIme) View.GONE else View.VISIBLE
     }
 
     // ==================== DUAL PERSISTENT WEBVIEWS ====================
@@ -1331,6 +1351,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.tabAutomation.visibility = if (tab == MainTab.AUTOMATION) View.VISIBLE else View.GONE
         binding.tabBrowser.visibility = if (tab == MainTab.BROWSER) View.VISIBLE else View.INVISIBLE
         binding.tabSettings.visibility = if (tab == MainTab.SETTINGS) View.VISIBLE else View.GONE
+        updateBrowserImeFocusMode(isImeVisible)
 
         if (syncBottomNav) {
             val desiredNavId = when (tab) {
@@ -1825,6 +1846,34 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     // ==================== SECTION 2: VLTD ACTIVATION & OTA ====================
 
     private fun setupActivationSection() {
+        binding.btnActVehiclePaste.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val cleaned = clip.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+            if (cleaned.isBlank()) {
+                Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val veh = cleaned.take(30)
+            withProgrammaticUpdate {
+                binding.etActVehicleNo.setText(veh)
+                binding.etReceiptVehicleNo.setText(veh)
+            }
+            saveDraftInputs()
+        }
+
+        binding.btnActClearAll.setOnClickListener {
+            withProgrammaticUpdate {
+                binding.etActVehicleNo.setText("")
+                binding.etActImei.setText("")
+                binding.etActvCode.setText("")
+                binding.etCustomerName.setText("")
+                binding.etCustomerMobile.setText("")
+            }
+            resetActivationStatusChips()
+            saveDraftInputs()
+        }
+
         binding.etActVehicleNo.addTextChangedListener(simpleAfterTextChanged { txt ->
             if (isProgrammaticUpdate) return@simpleAfterTextChanged
             val cleaned = txt.trim().uppercase()
@@ -3099,6 +3148,28 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    private fun resetActivationStatusChips() {
+        val idleBg = ContextCompat.getColor(this, R.color.vltd_idle_bg)
+        val idleFg = ContextCompat.getColor(this, R.color.vltd_idle_fg)
+        listOf(
+            binding.chipLogin to getString(R.string.chip_login),
+            binding.chipPvt to getString(R.string.chip_pvt),
+            binding.chipHealth to getString(R.string.chip_health),
+            binding.chipEmrOn to getString(R.string.chip_emr_on),
+            binding.chipEmrOff to getString(R.string.chip_emr_off),
+            binding.chipEsim to getString(R.string.chip_esim),
+            binding.chipActvSms to getString(R.string.chip_actv_sms)
+        ).forEach { (tv, label) ->
+            val drawable = (ContextCompat.getDrawable(this, R.drawable.bg_status_chip)?.mutate() as? GradientDrawable)
+                ?: GradientDrawable().apply { cornerRadius = 12f }
+            drawable.setColor(idleBg)
+            tv.background = drawable
+            tv.setTextColor(idleFg)
+            tv.text = label
+        }
+        binding.tvActivationDetail.text = getString(R.string.activation_detail_default)
+    }
+
     private fun styleCheckChip(tv: TextView, label: String, passed: Boolean) {
         val bg = ContextCompat.getColor(
             this,
@@ -3190,6 +3261,16 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     source = source?.trim().orEmpty().ifBlank { "ajax" },
                     detail = detail?.trim().orEmpty()
                 )
+            }
+        }
+
+        @JavascriptInterface
+        fun onReceiptPrintRequested(url: String?) {
+            runUiIfAlive {
+                if (!UrlValidator.isTrustedVahanUrl(binding.vahanWebView.url)) return@runUiIfAlive
+                if (::engine.isInitialized) {
+                    engine.notifyReceiptPrintRequested(url?.trim().orEmpty().ifBlank { binding.vahanWebView.url.orEmpty() })
+                }
             }
         }
 

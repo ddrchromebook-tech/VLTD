@@ -55,6 +55,7 @@ class AutomationScriptsTest {
             AutomationScripts.scrapeActivationStatusJs(),
             AutomationScripts.tickFinalActivationCheckboxesJs(),
             AutomationScripts.fillFinalActivationInputsJs("Test Owner", "9999999999"),
+            AutomationScripts.gpsBullSelectTabJs("recent"),
             AutomationScripts.checkGpsBullStateJs(),
             AutomationScripts.gpsBullClearExpiredJwtJs(),
             AutomationScripts.gpsBullAutoLoginJs("test_user", "P@ss\"'\\word\u2028"),
@@ -68,6 +69,9 @@ class AutomationScriptsTest {
             AutomationScripts.gpsBullSnapshotRecentCommandsJs("860000000000001", "123456"),
             AutomationScripts.gpsBullReadNewRecentCommandStatusJs("860000000000001", "123456", "{\"matchCount\":0,\"whenKeys\":[]}"),
             AutomationScripts.installReceiptInterceptorJs(),
+            AutomationScripts.checkPrintableReceiptPageJs(),
+            AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true),
+            AutomationScripts.toggleReceiptPrintCssJs(hideChrome = false),
             AutomationScripts.fillReceiptAndClickPrintJs("GJ01XX0001"),
             AutomationScripts.findEmbeddedPdfUrlJs(),
             AutomationScripts.fetchReceiptPdfViaInPagePostOrBlobJs("", "GJ01XX0001", "tx_1"),
@@ -118,6 +122,25 @@ class AutomationScriptsTest {
         assertTrue(js.contains("""NOT\s*OK|NOK"""))
         assertTrue(js.contains("foundNew"))
         assertTrue(js.contains("preCount"))
+        assertTrue("Must support GPSBull mobile card ack tick", js.contains("ack \\u2713") || js.contains("ack ✓"))
+    }
+
+    @Test
+    fun gpsBullMobileOtaAndOtpMobileFitScriptsWork() {
+        val fillCmd = AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs("866192079458343")
+        assertTrue("Must match GPSBull mobile button[aria-haspopup=dialog]", fillCmd.contains("aria-haspopup=\"dialog\""))
+        assertTrue("Must return LOADING while command sets fetch", fillCmd.contains("LOADING"))
+
+        val pickOpt = AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation")
+        assertTrue("Must support Mantine mobile drawer/dialog sheet", pickOpt.contains("[role=\"dialog\"]"))
+        assertTrue(pickOpt.contains("mantine-Drawer-content"))
+
+        val stateSel = AutomationScripts.gpsBullOpenStateSelectJs("Gujrat", "Gujarat")
+        assertTrue(stateSel.contains("aria-haspopup=\"dialog\""))
+
+        val hook = AutomationScripts.installVahanResilienceHookJs()
+        assertTrue("Must inject OTP dialog mobile-fit CSS", hook.contains("vltd-mobile-fit"))
+        assertTrue(hook.contains("#dialogOtpVerify"))
     }
 
     @Test

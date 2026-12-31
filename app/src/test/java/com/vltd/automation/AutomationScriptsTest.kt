@@ -28,6 +28,7 @@ class AutomationScriptsTest {
     @Test
     fun allScriptGeneratorsProduceNonEmptyIifes() {
         val scripts = listOf(
+            AutomationScripts.vahanAutoFillLoginJs("test_user", "P@ss\"'\\word\u2028"),
             AutomationScripts.isVahanIdleJs(),
             AutomationScripts.installVahanResilienceHookJs(),
             AutomationScripts.recoverFromVahanAjaxErrorJs(),
@@ -167,6 +168,19 @@ class AutomationScriptsTest {
         assertTrue("Keep-alive must NOT treat 5xx as session expiry", keepAlive.contains("transient_http_"))
         assertTrue(keepAlive.contains("st >= 500"))
         assertTrue(keepAlive.contains("st === 401 || st === 403"))
+    }
+
+    @Test
+    fun vahanAutoFillLoginJsAssertsOriginGuardsCheckitAndFocusesCaptcha() {
+        val js = AutomationScripts.vahanAutoFillLoginJs("demo_user", "P@ss\"123")
+        assertTrue(js.contains("https://vahan.parivahan.gov.in"))
+        assertTrue(js.contains("WRONG_ORIGIN"))
+        assertTrue(js.contains("tf_USER_ID"))
+        assertTrue(js.contains("tf_PASSWORD"))
+        assertTrue(js.contains("checkit"))
+        assertTrue(js.contains("__vltdHashedPassValue"))
+        assertTrue(js.contains("captchaId:CaptchaID"))
+        assertFalse("Must never auto-click Vahan Login button", js.contains("bt_RtoLogin"))
     }
 
     private fun assertBalancedJsDelimiters(label: String, js: String) {

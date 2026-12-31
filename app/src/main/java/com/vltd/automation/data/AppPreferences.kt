@@ -31,6 +31,25 @@ class AppPreferences(context: Context) {
         migrateLegacyPlaintextPiiDrafts()
     }
 
+    // Encrypted Vahan Portal credentials (empty by default; user sets once in Settings / Login dialog)
+    var vahanUsername: String
+        get() = securePrefs.getString(KEY_VAHAN_USER, "") ?: ""
+        set(value) = securePrefs.edit().putString(KEY_VAHAN_USER, value.trim()).apply()
+
+    var vahanPassword: String
+        get() = securePrefs.getString(KEY_VAHAN_PASS, "") ?: ""
+        set(value) = securePrefs.edit().putString(KEY_VAHAN_PASS, value).apply()
+
+    fun hasVahanLogin(): Boolean =
+        vahanUsername.isNotBlank() && vahanPassword.isNotBlank()
+
+    fun clearVahanLogin() {
+        securePrefs.edit()
+            .remove(KEY_VAHAN_USER)
+            .remove(KEY_VAHAN_PASS)
+            .apply()
+    }
+
     // Encrypted GPSBull OTA credentials (empty by default; user sets once in Settings)
     var gpsBullUsername: String
         get() = securePrefs.getString(KEY_GPSBULL_USER, "") ?: ""
@@ -365,6 +384,8 @@ class AppPreferences(context: Context) {
         private const val LEGACY_FALLBACK_PREFS_NAME = "vltd_secure_fallback"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 
+        private const val KEY_VAHAN_USER = "vahan_user"
+        private const val KEY_VAHAN_PASS = "vahan_pass"
         private const val KEY_GPSBULL_USER = "gpsbull_user"
         private const val KEY_GPSBULL_PASS = "gpsbull_pass"
         private const val KEY_GITHUB_TOKEN = "github_update_token"

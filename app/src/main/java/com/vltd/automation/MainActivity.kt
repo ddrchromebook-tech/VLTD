@@ -62,6 +62,7 @@ import com.vltd.automation.data.VahanConstants
 import com.vltd.automation.databinding.ActivityMainBinding
 import com.vltd.automation.databinding.DialogFilesBinding
 import com.vltd.automation.databinding.DialogUpdateAvailableBinding
+import com.vltd.automation.databinding.DialogVahanLoginBinding
 import com.vltd.automation.model.ActivationStatusResult
 import com.vltd.automation.model.AddVltdInput
 import com.vltd.automation.model.BannerSeverity
@@ -121,6 +122,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var lastVahanAjaxNoticeMs: Long = 0L
     private var vahanViewExpiredReloadCount: Int = 0
     private var lastVahanViewExpiredReloadMs: Long = 0L
+    private var lastSessionExpireRedirectMs: Long = 0L
 
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
     @Volatile
@@ -277,8 +279,13 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             AppUpdateChecker.cleanupStaleUpdates(applicationContext)
         }
 
-        // Load both persistent portals so sessions stay warm in parallel
-        binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
+        // Open Vahan login panel directly by default unless an existing session cookie is already present
+        val initialVahanUrl = if (VahanKeepAliveClient.hasSessionCookie()) {
+            VahanConstants.VAHAN_HOME_URL
+        } else {
+            VahanConstants.VAHAN_LOGIN_URL
+        }
+        binding.vahanWebView.loadUrl(initialVahanUrl)
         binding.gpsBullWebView.loadUrl(VahanConstants.GPSBULL_OTA_SEND_URL)
 
         // Silent background update check on launch
@@ -495,7 +502,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 if (::engine.isInitialized) {
                     engine.notifyPageStarted(portal, safeUrl)
                 }
-                updateBrowserNavButtons()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -515,13 +521,35 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 }
                 val safeUrl = url.orEmpty()
                 if (portal == PortalTab.VAHAN) {
+                    // Never leave user stuck on "Your session expired" — jump straight to Login (welcome.xhtml)
+                    if (safeUrl.contains("sessionExpire", ignoreCase = true) &&
+                        UrlValidator.isTrustedVahanUrl(safeUrl)
+                    ) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastSessionExpireRedirectMs > SESSION_EXPIRE_REDIRECT_COOLDOWN_MS) {
+                            lastSessionExpireRedirectMs = now
+                            clearStaleVahanNodeCookiesIfUnauthenticated(safeUrl)
+                            updateVahanSessionBadge(safeUrl)
+                            if (::engine.isInitialized) {
+                                engine.notifyPageFinished(portal, safeUrl)
+                            }
+                            view?.loadUrl(VahanConstants.VAHAN_LOGIN_URL)
+                            return
+                        }
+                    }
                     if (UrlValidator.isTrustedVahanUrl(safeUrl)) {
                         view?.evaluateJavascript(AutomationScripts.installVahanResilienceHookJs(), null)
+                        if (safeUrl.contains("welcome.xhtml", ignoreCase = true) && prefs.hasVahanLogin()) {
+                            binding.vahanWebView.postDelayed({
+                                if (!isFinishing && !isDestroyed) {
+                                    autoFillVahanLoginOnPage(showToast = false)
+                                }
+                            }, 280L)
+                        }
                     }
                     updateVahanSessionBadge(safeUrl)
                 }
                 updateBrowserStatusText(portal, safeUrl)
-                updateBrowserNavButtons()
                 if (::engine.isInitialized) {
                     engine.notifyPageFinished(portal, safeUrl)
                 }
@@ -1244,16 +1272,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
-    private fun updateBrowserNavButtons() {
-        val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
-        val canBack = wv.canGoBack()
-        val canFwd = wv.canGoForward()
-        binding.btnBrowserBack.isEnabled = canBack
-        binding.btnBrowserBack.alpha = if (canBack) 1f else 0.45f
-        binding.btnBrowserForward.isEnabled = canFwd
-        binding.btnBrowserForward.alpha = if (canFwd) 1f else 0.45f
-    }
-
     // ==================== TOOLBAR, BOTTOM NAV & ALERT BANNER ====================
 
     private fun setupToolbarAndNavigation() {
@@ -1347,7 +1365,6 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.webProgressBar.visibility = if (prog in 1..99) View.VISIBLE else View.GONE
 
         updateBrowserStatusText(tab, activeWv.url.orEmpty())
-        updateBrowserNavButtons()
     }
 
     private fun showPersistentAlert(title: String, body: String, isError: Boolean = true) {
@@ -1913,21 +1930,21 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private fun setupBrowserControls() {
         binding.btnBrowserStop.setOnClickListener { stopRunningAutomation() }
 
-        binding.btnBrowserBack.setOnClickListener {
-            val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
-            if (wv.canGoBack()) wv.goBack()
-            updateBrowserNavButtons()
-        }
-        binding.btnBrowserForward.setOnClickListener {
-            val wv = if (activePortal == PortalTab.VAHAN) binding.vahanWebView else binding.gpsBullWebView
-            if (wv.canGoForward()) wv.goForward()
-            updateBrowserNavButtons()
-        }
-        binding.btnBrowserHome.setOnClickListener {
+        binding.btnBrowserLogin.setOnClickListener {
             vahanRetryJob?.cancel()
             vahanMainFrameRetryCount = 0
             switchPortalInternal(PortalTab.VAHAN)
-            binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
+            val curUrl = binding.vahanWebView.url.orEmpty()
+            if (curUrl.contains("welcome.xhtml", ignoreCase = true) && UrlValidator.isTrustedVahanUrl(curUrl)) {
+                if (prefs.hasVahanLogin()) {
+                    autoFillVahanLoginOnPage(showToast = true)
+                } else {
+                    showQuickSaveVahanLoginDialog()
+                }
+            } else {
+                clearStaleVahanNodeCookiesIfUnauthenticated(curUrl)
+                binding.vahanWebView.loadUrl(VahanConstants.VAHAN_LOGIN_URL)
+            }
         }
         binding.btnBrowserReload.setOnClickListener {
             if (activePortal == PortalTab.VAHAN) {
@@ -1937,8 +1954,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 if (vahanMainFrameErrorPending || curUrl.isBlank() || AutomationEngine.isVahanSessionExpiredUrl(curUrl)) {
                     clearStaleVahanNodeCookiesIfUnauthenticated(curUrl)
                 }
-                if (curUrl.isBlank() || curUrl.equals("about:blank", ignoreCase = true)) {
-                    binding.vahanWebView.loadUrl(VahanConstants.VAHAN_HOME_URL)
+                if (curUrl.isBlank() ||
+                    curUrl.equals("about:blank", ignoreCase = true) ||
+                    curUrl.contains("sessionExpire", ignoreCase = true)
+                ) {
+                    binding.vahanWebView.loadUrl(VahanConstants.VAHAN_LOGIN_URL)
                 } else {
                     binding.vahanWebView.reload()
                 }
@@ -1962,7 +1982,56 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
             showMainTab(MainTab.AUTOMATION, syncBottomNav = true)
         }
-        updateBrowserNavButtons()
+    }
+
+    private fun autoFillVahanLoginOnPage(showToast: Boolean) {
+        if (!prefs.hasVahanLogin()) return
+        val curUrl = binding.vahanWebView.url.orEmpty()
+        if (!UrlValidator.isTrustedVahanUrl(curUrl) || !curUrl.contains("welcome.xhtml", ignoreCase = true)) {
+            return
+        }
+        binding.vahanWebView.evaluateJavascript(
+            AutomationScripts.vahanAutoFillLoginJs(prefs.vahanUsername, prefs.vahanPassword)
+        ) { raw ->
+            val res = AutomationEngine.unquoteEvalResult(raw)
+            runUiIfAlive {
+                if (res == "FILLED" || res == "ALREADY_FILLED") {
+                    binding.tvBrowserStatus.text = "Vahan: ID & Password filled — enter CAPTCHA & tap Login."
+                    if (showToast) {
+                        Toast.makeText(
+                            this,
+                            "User ID & Password auto-filled! Enter CAPTCHA & tap Login.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showQuickSaveVahanLoginDialog() {
+        val dlgBinding = DialogVahanLoginBinding.inflate(layoutInflater)
+        dlgBinding.etDialogVahanUser.setText(prefs.vahanUsername)
+        val dlg = MaterialAlertDialogBuilder(this)
+            .setView(dlgBinding.root)
+            .setPositiveButton("Save & Auto-Fill") { _, _ ->
+                val user = dlgBinding.etDialogVahanUser.text?.toString().orEmpty().trim()
+                val pass = dlgBinding.etDialogVahanPass.text?.toString().orEmpty()
+                if (user.isBlank() || pass.isBlank()) {
+                    Toast.makeText(this, "Enter both Vahan User ID and Password", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                prefs.vahanUsername = user
+                prefs.vahanPassword = pass
+                binding.etVahanUser.setText(user)
+                binding.etVahanPass.setText("")
+                updateVahanLoginStatus()
+                logActivity("Saved Vahan portal login (encrypted).")
+                autoFillVahanLoginOnPage(showToast = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        trackAndShowDialog(dlg)
     }
 
     // ==================== TAB 3: SETTINGS, UPDATES & ACTIVITY LOG ====================
@@ -1993,6 +2062,43 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
         binding.btnOpenReleases.setOnClickListener {
             openExternalUrl(AppUpdateChecker.RELEASES_HTML_URL)
+        }
+
+        binding.etVahanUser.setText(prefs.vahanUsername)
+        binding.etVahanPass.setText("")
+        updateVahanLoginStatus()
+
+        binding.btnSaveVahanLogin.setOnClickListener {
+            val user = binding.etVahanUser.text?.toString().orEmpty().trim()
+            val enteredPass = binding.etVahanPass.text?.toString().orEmpty()
+            if (user.isBlank()) {
+                Toast.makeText(this, "Enter Vahan User ID first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (enteredPass.isBlank() && prefs.vahanPassword.isBlank()) {
+                Toast.makeText(this, "Enter Vahan Password first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            prefs.vahanUsername = user
+            if (enteredPass.isNotBlank()) {
+                prefs.vahanPassword = enteredPass
+                binding.etVahanPass.setText("")
+            }
+            updateVahanLoginStatus()
+            logActivity("Saved Vahan portal login (encrypted).")
+            Toast.makeText(this, "Vahan login saved securely (auto-fills on Login page)", Toast.LENGTH_SHORT).show()
+            if (binding.vahanWebView.url.orEmpty().contains("welcome.xhtml", ignoreCase = true)) {
+                autoFillVahanLoginOnPage(showToast = false)
+            }
+        }
+
+        binding.btnClearVahanLogin.setOnClickListener {
+            prefs.clearVahanLogin()
+            binding.etVahanUser.setText("")
+            binding.etVahanPass.setText("")
+            updateVahanLoginStatus()
+            logActivity("Cleared stored Vahan login.")
+            Toast.makeText(this, "Vahan login cleared", Toast.LENGTH_SHORT).show()
         }
 
         binding.etGpsBullUser.setText(prefs.gpsBullUsername)
@@ -2105,6 +2211,29 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
         binding.btnClearGithubToken.isEnabled = hasToken
         binding.btnClearGithubToken.alpha = if (hasToken) 1f else 0.45f
+    }
+
+    private fun updateVahanLoginStatus() {
+        val saved = prefs.hasVahanLogin()
+        findTextInputLayout(binding.etVahanPass)?.hint = if (prefs.vahanPassword.isNotBlank()) {
+            "Password saved (enter new value to replace)"
+        } else {
+            getString(R.string.hint_vahan_pass)
+        }
+        binding.btnClearVahanLogin.isEnabled = saved || prefs.vahanUsername.isNotBlank()
+        binding.btnClearVahanLogin.alpha = if (binding.btnClearVahanLogin.isEnabled) 1f else 0.45f
+        binding.tvVahanLoginStatus.text = if (saved) {
+            if (prefs.isSecureStorageAvailable) {
+                "Saved for user: ${prefs.vahanUsername} (encrypted on device • auto-fills on Login page)"
+            } else {
+                "Saved for user: ${prefs.vahanUsername} (session memory only)"
+            }
+        } else {
+            "Not saved yet — save once so ID & Password auto-fill every time."
+        }
+        binding.tvVahanLoginStatus.setTextColor(
+            ContextCompat.getColor(this, if (saved) R.color.vltd_success else R.color.vltd_muted)
+        )
     }
 
     private fun updateGpsBullLoginStatus() {
@@ -3231,6 +3360,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         private const val POPUP_CAPTURE_TIMEOUT_MS = 15_000L
         private const val MAX_MAIN_FRAME_RETRIES = 3
         private const val AJAX_ERROR_DEBOUNCE_MS = 1_200L
+        private const val SESSION_EXPIRE_REDIRECT_COOLDOWN_MS = 4_000L
         private const val MAX_RECEIPT_BYTES = 15 * 1024 * 1024
         private const val MAX_RECEIPT_BASE64_CHARS = 21 * 1024 * 1024
     }

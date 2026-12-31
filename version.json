@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.3.0",
-  "title": "VLTD Automation v1.3.0",
-  "changelog": "- Applied exact CGM slate-dark (#161E27) + warm bronze (#8A6834) theme, clean 12dp CGM cards, single-line dark toolbar, and CGM-matched font sizes (14sp standard inputs/buttons/switches, 15sp headings/CTAs, 13sp status, 12sp compact controls/previews) across all tabs\n- Added Doze-resilient All-Day Background Vahan Keep-Alive Service (native HTTPS CookieManager pings every 2.5 min via AlarmManager + network-recovery pings + 90s resume catch-up) so Vahan stays logged in all day even when switching to WhatsApp/Camera or locking the screen\n- Added live Keep-Alive status & 1-tap Battery Unrestricted shortcut in Settings for Oppo/Realme/Xiaomi phones",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.0/VLTD-Automation-v1.3.0.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.0"
+  "versionCode": 8,
+  "versionName": "1.3.1",
+  "title": "VLTD Automation v1.3.1",
+  "changelog": "- Opens Vahan Login page (welcome.xhtml) directly by default when logged out, and automatically redirects away from 'Your session expired' (sessionExpire.xhtml) straight to Login\n- Simplified Browser top bar: replaced Back, Fwd, and Home with a 1-tap Login button (Login | Reload | Shot | Go Automate)\n- Added encrypted Vahan Portal Login (Auto-Fill) in Settings + quick save dialog when tapping Login: saves User ID & Password securely on-device, auto-fills welcome.xhtml with Parivahan checkit() double-hash protection, and focuses CAPTCHA directly",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.1/VLTD-Automation-v1.3.1.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.1"
 }

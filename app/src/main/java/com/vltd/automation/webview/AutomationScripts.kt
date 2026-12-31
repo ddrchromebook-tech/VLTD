@@ -14,6 +14,83 @@ object AutomationScripts {
             .replace("\u2028", "\\u2028")
             .replace("\u2029", "\\u2029")
 
+    /**
+     * Auto-fills Vahan VLTD Portal login credentials (#tf_USER_ID & #tf_PASSWORD) on welcome.xhtml
+     * strictly on https://vahan.parivahan.gov.in, runs Parivahan's checkit() SHA-256 salt hash ONCE
+     * with double-hash protection, and focuses #captchaId:CaptchaID so the user only enters CAPTCHA.
+     * Never touches CAPTCHA or auto-clicks Login.
+     */
+    fun vahanAutoFillLoginJs(username: String, password: String): String = """
+        (function() {
+            if (window.location.origin !== 'https://vahan.parivahan.gov.in') {
+                return 'WRONG_ORIGIN';
+            }
+            var userEl = document.getElementById('tf_USER_ID');
+            var passEl = document.getElementById('tf_PASSWORD');
+            if (!userEl || !passEl) return 'NO_LOGIN_FORM';
+
+            var saltEl = document.getElementById('txtNumber');
+            var salt = saltEl ? String(saltEl.value || '') : '';
+            var hex64 = /^[0-9a-f]{64}$/i;
+
+            if (userEl.value === ${q(username.trim())} &&
+                hex64.test(passEl.value || '') &&
+                window.__vltdLoginFilledForSalt === salt &&
+                window.__vltdHashedPassValue === passEl.value) {
+                var cap0 = document.getElementById('captchaId:CaptchaID');
+                if (cap0) {
+                    cap0.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    cap0.focus();
+                }
+                return 'ALREADY_FILLED';
+            }
+
+            // Wrap checkit() idempotently so blurring an already-hashed password never double-hashes it
+            if (typeof window.checkit === 'function' && !window.checkit.__vltdGuarded) {
+                var origCheckit = window.checkit;
+                var guardedCheckit = function() {
+                    var pe = document.getElementById('tf_PASSWORD');
+                    if (pe && window.__vltdHashedPassValue && pe.value === window.__vltdHashedPassValue) {
+                        return true;
+                    }
+                    return origCheckit.apply(this, arguments);
+                };
+                guardedCheckit.__vltdGuarded = true;
+                window.checkit = guardedCheckit;
+            }
+
+            userEl.classList.remove('ui-watermark');
+            userEl.focus();
+            userEl.value = ${q(username.trim())};
+            userEl.dispatchEvent(new Event('input', { bubbles: true }));
+            userEl.dispatchEvent(new Event('change', { bubbles: true }));
+
+            passEl.classList.remove('ui-watermark');
+            passEl.focus();
+            passEl.value = ${q(password)};
+            passEl.dispatchEvent(new Event('input', { bubbles: true }));
+            passEl.dispatchEvent(new Event('change', { bubbles: true }));
+
+            window.__vltdHashedPassValue = '';
+            try {
+                if (typeof window.checkit === 'function') {
+                    window.checkit();
+                    if (hex64.test(passEl.value || '')) {
+                        window.__vltdHashedPassValue = passEl.value;
+                        window.__vltdLoginFilledForSalt = salt;
+                    }
+                }
+            } catch (ignore) {}
+
+            var cap = document.getElementById('captchaId:CaptchaID');
+            if (cap) {
+                cap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                cap.focus();
+            }
+            return 'FILLED';
+        })();
+    """.trimIndent()
+
     // ==================== VAHAN IDLE, KEEP-ALIVE & ERROR INSPECTION ====================
 
     /**

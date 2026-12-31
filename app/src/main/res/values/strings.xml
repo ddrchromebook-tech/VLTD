@@ -97,11 +97,8 @@
     <string name="last_status_default">Ready — Login on Vahan (Browser tab), then start your workflow.</string>
 
     <!-- Tab 2: Built-In Browser -->
-    <string name="browser_status_default">Log in &amp; solve CAPTCHA here. Both sessions stay active.</string>
-    <string name="btn_browser_back">Back</string>
-    <string name="btn_browser_fwd">Fwd</string>
-    <string name="cd_browser_fwd">Navigate forward in portal browser</string>
-    <string name="btn_browser_home">Home</string>
+    <string name="browser_status_default">Log in &amp; solve CAPTCHA here. Session stays active all day.</string>
+    <string name="btn_browser_login">Login</string>
     <string name="btn_browser_reload">Reload</string>
     <string name="btn_browser_shot">Shot</string>
     <string name="cd_browser_shot">Capture screenshot of current portal page</string>
@@ -111,12 +108,19 @@
     <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
 
     <!-- Tab 3: Settings -->
-    <string name="section_app_updates_default">App Updates (v1.3.0)</string>
+    <string name="section_app_updates_default">App Updates (v1.3.1)</string>
     <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
     <string name="btn_clear_github_token">Clear Token</string>
     <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>
     <string name="btn_check_updates">Check for Updates</string>
     <string name="btn_github_releases">GitHub Releases</string>
+
+    <string name="section_vahan_login">Vahan Portal Login (Auto-Fill)</string>
+    <string name="desc_vahan_login">Saved encrypted on this phone. Automatically fills User ID &amp; Password on Vahan login page (enter CAPTCHA manually).</string>
+    <string name="hint_vahan_user">Vahan User ID</string>
+    <string name="hint_vahan_pass">Vahan Password</string>
+    <string name="btn_save_vahan_login">Save Vahan Login</string>
+    <string name="btn_clear_vahan_login">Clear Login</string>
 
     <string name="section_gpsbull_login">GPSBull OTA Login (Encrypted)</string>
     <string name="desc_gpsbull_login">Saved encrypted on this phone via EncryptedSharedPreferences. Used only if your GPSBull session expires.</string>

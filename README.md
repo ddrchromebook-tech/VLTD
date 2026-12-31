@@ -2,12 +2,12 @@
 
 Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan VLTD Maker** and **GPSBull OTA** workflows with a **CGM-matched Slate (`#161E27`) & Warm Bronze (`#8A6834`) theme**, CGM typography/font sizing, crisp adaptive + monochrome + full-density (`mdpi`–`xxxhdpi`) launcher icons, edge-to-edge Android 15 layout support, 3-tab Bottom Navigation (`Automate` / `Browser` / `Settings`), Doze-resilient **All-Day Background Vahan Keep-Alive**, live Activity Log, and hardened GitHub updates.
 
-## Features (`v1.3.0`)
+## Features (`v1.3.1`)
 
 1. **CGM Theme, Font Sizing & 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
    - **Automate:** Mode toggle (`Add VLTD` | `Activation` | `Receipt`), live **Portal Sessions** card with all-day keep-alive status, clean 12dp CGM Material Cards, monospace parsed preview, substring-searchable State & Gujarat RTO dropdowns, and always-visible live status strip.
-   - **Browser:** Full-screen built-in Vahan portal browser with CGM-compact navigation bar (GPSBull OTA stays 100% automated in the background during Activation), in-browser **STOP** button, 1-tap **Shot** screenshot capture (`PixelCopy` on API 26+), and automatic recovery from Parivahan HTTP 502/503/504/AJAX glitches.
-   - **Settings:** **App Updates** card, **GPSBull OTA Login** (encrypted on-device, never echoed back in cleartext), **Workflow & All-Day Session Settings** (with live keep-alive ping counter, 1-tap Battery Unrestricted shortcut, and clear-secrets / clear-drafts controls), **Saved Files** manager, and sanitized timestamped **Activity Log**.
+   - **Browser:** Opens the Vahan Login panel directly by default (automatically bypassing `sessionExpire.xhtml`), features a clean CGM bar (`Login` | `Reload` | `Shot` | `Go Automate`), auto-fills encrypted Vahan User ID & Password safely on `welcome.xhtml` (focusing CAPTCHA for manual entry), keeps GPSBull OTA 100% automated in the background, and auto-recovers from Parivahan HTTP 502/503/504/AJAX glitches.
+   - **Settings:** **App Updates** card, **Vahan Portal Login (Auto-Fill)** & **GPSBull OTA Login** (encrypted on-device, never hardcoded or echoed back in cleartext), **Workflow & All-Day Session Settings** (with live keep-alive ping counter, 1-tap Battery Unrestricted shortcut, and clear-secrets / clear-drafts controls), **Saved Files** manager, and sanitized timestamped **Activity Log**.
 
 2. **Add New VLTD (`sldfittingDetails.xhtml`):**
    - **Direct Vahan Serial or Optional `*Details*` Paste:** Enter or paste a Vahan Serial Number directly at the top, or paste a full `*Details*` message block to auto-extract `Vahan:`, `IMEI`, and `ICCID` (handling WhatsApp bold formatting & invisible characters).
@@ -39,7 +39,7 @@ Uses the bundled Gradle 8.13 wrapper (`JDK 17`, Android SDK `35`):
 - **Release Signing (Optional):** Provide `VLTD_KEYSTORE_PATH`, `VLTD_KEYSTORE_PASS`, `VLTD_KEY_ALIAS`, and `VLTD_KEY_PASS` via environment variables or a local (gitignored) `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Release builds enable R8 minification, resource shrinking, and v2+v3 APK signing.
 
 ## Latest Release
-- **APK:** [VLTD-Automation-v1.3.0.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
+- **APK:** [VLTD-Automation-v1.3.1.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
 
 ## Publishing a New Update
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and build with the **same signing keystore** (`assembleRelease` with release keystore configured, or `assembleDebug` only for internal testing).

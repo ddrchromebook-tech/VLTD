@@ -55,12 +55,13 @@ class AutomationScriptsTest {
             AutomationScripts.scrapeActivationStatusJs(),
             AutomationScripts.tickFinalActivationCheckboxesJs(),
             AutomationScripts.fillFinalActivationInputsJs("Test Owner", "9999999999"),
+            AutomationScripts.installGpsBullBackgroundRafFixJs(),
             AutomationScripts.gpsBullSelectTabJs("recent"),
             AutomationScripts.checkGpsBullStateJs(),
             AutomationScripts.gpsBullClearExpiredJwtJs(),
             AutomationScripts.gpsBullAutoLoginJs("test_user", "P@ss\"'\\word\u2028"),
             AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs("860000000000001"),
-            AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation", "Gujrat"),
+            AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation", "Gujrat", "command set"),
             AutomationScripts.gpsBullOpenStateSelectJs("Gujrat", "Gujarat"),
             AutomationScripts.gpsBullFillUniqueCodeJs("123456"),
             AutomationScripts.gpsBullVerifySendReadyJs("123456"),
@@ -122,18 +123,26 @@ class AutomationScriptsTest {
         assertTrue(js.contains("""NOT\s*OK|NOK"""))
         assertTrue(js.contains("foundNew"))
         assertTrue(js.contains("preCount"))
-        assertTrue("Must support GPSBull mobile card ack tick", js.contains("ack \\u2713") || js.contains("ack ✓"))
+        assertTrue("Must support GPSBull mobile card Ack OK aria & case-insensitive ack tick", js.contains("aria-label=\"Ack OK\"") && js.contains("ackTickRe"))
+        assertTrue("Must detect NACK aria-label", js.contains("aria-label=\"NACK\""))
     }
 
     @Test
     fun gpsBullMobileOtaAndOtpMobileFitScriptsWork() {
+        val rafFix = AutomationScripts.installGpsBullBackgroundRafFixJs()
+        assertTrue("Must install background rAF fallback for Mantine transitions", rafFix.contains("window.__vltdRafFix") && rafFix.contains("requestAnimationFrame") && rafFix.contains("setTimeout"))
+
         val fillCmd = AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs("866192079458343")
         assertTrue("Must match GPSBull mobile button[aria-haspopup=dialog]", fillCmd.contains("aria-haspopup=\"dialog\""))
+        assertTrue("Must match default (Manual entry) button label", fillCmd.contains("manual entry"))
         assertTrue("Must return LOADING while command sets fetch", fillCmd.contains("LOADING"))
 
-        val pickOpt = AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation")
+        val pickOpt = AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation", dialogHint = "command set")
         assertTrue("Must support Mantine mobile drawer/dialog sheet", pickOpt.contains("[role=\"dialog\"]"))
         assertTrue(pickOpt.contains("mantine-Drawer-content"))
+        assertTrue("Must scroll scrollable Command set container to option", pickOpt.contains("scrollOptionIntoView"))
+        assertTrue("Must wait past GPSBull Td() pointerEvents tap-guard", pickOpt.contains("ANIMATING"))
+        assertTrue("Must support searchable mobile modal filter fallback", pickOpt.contains("FILTERED"))
 
         val stateSel = AutomationScripts.gpsBullOpenStateSelectJs("Gujrat", "Gujarat")
         assertTrue(stateSel.contains("aria-haspopup=\"dialog\""))

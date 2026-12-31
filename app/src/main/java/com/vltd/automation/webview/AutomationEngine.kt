@@ -1311,6 +1311,9 @@ class AutomationEngine(
             return false
         }
 
+        // Ensure Mantine v7 transitions mount modals/drawers/listboxes even while Browser tab is INVISIBLE
+        evalJs(gpsBullWebView, AutomationScripts.installGpsBullBackgroundRafFixJs())
+
         // Refresh state after potential login & snapshot Recent Commands BEFORE sending (mobile switches tab briefly)
         st = waitForGpsBullReady(4_000L) ?: st
         val isMobileSegmented = st?.optBoolean("isMobileSegmented") == true
@@ -1344,10 +1347,25 @@ class AutomationEngine(
             return false
         }
         if (step1 == "OPENED_CMD_SET") {
-            val pickCmd = waitAndClickGpsBullOption(
+            var pickCmd = waitAndClickGpsBullOption(
                 optionValue = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_VALUE,
-                optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL
+                optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL,
+                dialogHint = "command set"
             )
+            if (pickCmd == "NO_VISIBLE_LISTBOX") {
+                // Re-ensure rAF shim & click Command Set once more if the first click raced with mount/focus
+                evalJs(gpsBullWebView, AutomationScripts.installGpsBullBackgroundRafFixJs())
+                val retryOpen = evalJs(gpsBullWebView, AutomationScripts.gpsBullFillImeiAndOpenCommandSetJs(cleanImei))
+                if (retryOpen == "ALREADY_VLTD_ACTIVATION") {
+                    pickCmd = "ALREADY_SELECTED"
+                } else if (retryOpen == "OPENED_CMD_SET") {
+                    pickCmd = waitAndClickGpsBullOption(
+                        optionValue = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_VALUE,
+                        optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL,
+                        dialogHint = "command set"
+                    )
+                }
+            }
             if (pickCmd != "SELECTED" && pickCmd != "ALREADY_SELECTED") {
                 listener.onStatus("Could not select 'VLTD Activation' in Command Set ($pickCmd).", BannerSeverity.ERROR, false)
                 return false
@@ -1369,11 +1387,26 @@ class AutomationEngine(
             return false
         }
         if (openState == "OPENED_STATE") {
-            val pickState = waitAndClickGpsBullOption(
+            var pickState = waitAndClickGpsBullOption(
                 optionValue = otaState,
                 optionText = otaState,
-                altText = altOtaState
+                altText = altOtaState,
+                dialogHint = "state"
             )
+            if (pickState == "NO_VISIBLE_LISTBOX") {
+                evalJs(gpsBullWebView, AutomationScripts.installGpsBullBackgroundRafFixJs())
+                val retryState = evalJs(gpsBullWebView, AutomationScripts.gpsBullOpenStateSelectJs(otaState, altOtaState))
+                if (retryState == "ALREADY_SELECTED") {
+                    pickState = "ALREADY_SELECTED"
+                } else if (retryState == "OPENED_STATE") {
+                    pickState = waitAndClickGpsBullOption(
+                        optionValue = otaState,
+                        optionText = otaState,
+                        altText = altOtaState,
+                        dialogHint = "state"
+                    )
+                }
+            }
             if (pickState != "SELECTED" && pickState != "ALREADY_SELECTED") {
                 listener.onStatus("Could not select state '$otaState' in GPSBull ($pickState).", BannerSeverity.ERROR, false)
                 return false
@@ -1601,19 +1634,20 @@ class AutomationEngine(
         optionValue: String,
         optionText: String,
         altText: String = "",
-        maxWaitMs: Long = 4_000L
+        dialogHint: String = "",
+        maxWaitMs: Long = 5_000L
     ): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
         var lastRes = "OPTION_NOT_FOUND"
         while (System.currentTimeMillis() < deadline) {
             currentCoroutineContext().ensureActive()
-            delay(200)
+            delay(220)
             lastRes = evalJs(
                 gpsBullWebView,
-                AutomationScripts.gpsBullClickListboxOptionJs(optionValue, optionText, altText)
+                AutomationScripts.gpsBullClickListboxOptionJs(optionValue, optionText, altText, dialogHint)
             )
             if (lastRes == "SELECTED" || lastRes == "ALREADY_SELECTED") {
-                delay(250)
+                delay(280)
                 return lastRes
             }
         }

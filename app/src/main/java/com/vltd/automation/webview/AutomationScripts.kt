@@ -1643,6 +1643,61 @@ object AutomationScripts {
     // ==================== GPSBULL OTA PORTAL (React + Mantine Desktop & Mobile UI) ====================
 
     /**
+     * Ensures Mantine v7 <Transition> modals, bottom drawers, and combobox dropdowns mount cleanly
+     * even while gpsBullWebView is behind the Automate tab (View.INVISIBLE pauses Chromium's native
+     * requestAnimationFrame). Races native rAF against a 32ms setTimeout fallback.
+     */
+    fun installGpsBullBackgroundRafFixJs(): String = """
+        (function() {
+            if (window.__vltdRafFix) return 'ALREADY_INSTALLED';
+            window.__vltdRafFix = true;
+            var origRaf = typeof window.requestAnimationFrame === 'function'
+                ? window.requestAnimationFrame.bind(window)
+                : null;
+            var origCancel = typeof window.cancelAnimationFrame === 'function'
+                ? window.cancelAnimationFrame.bind(window)
+                : null;
+            var seq = 1;
+            var active = {};
+            window.requestAnimationFrame = function(cb) {
+                var id = seq++;
+                var entry = { done: false, rafId: 0, timerId: 0 };
+                active[id] = entry;
+                function fire(ts) {
+                    if (entry.done) return;
+                    entry.done = true;
+                    delete active[id];
+                    if (entry.rafId && origCancel) {
+                        try { origCancel(entry.rafId); } catch (ignore) {}
+                    }
+                    if (entry.timerId) {
+                        clearTimeout(entry.timerId);
+                    }
+                    cb(typeof ts === 'number' ? ts : (window.performance ? performance.now() : Date.now()));
+                }
+                if (origRaf) {
+                    try { entry.rafId = origRaf(fire); } catch (ignore) {}
+                }
+                entry.timerId = setTimeout(function() { fire(); }, 32);
+                return id;
+            };
+            window.cancelAnimationFrame = function(id) {
+                var entry = active[id];
+                if (!entry) return;
+                entry.done = true;
+                delete active[id];
+                if (entry.rafId && origCancel) {
+                    try { origCancel(entry.rafId); } catch (ignore) {}
+                }
+                if (entry.timerId) {
+                    clearTimeout(entry.timerId);
+                }
+            };
+            return 'INSTALLED';
+        })();
+    """.trimIndent()
+
+    /**
      * Switches between 'send' and 'recent' tabs on GPSBull's mobile SegmentedControl (no-op on desktop).
      */
     fun gpsBullSelectTabJs(tabValue: String): String = """
@@ -1797,7 +1852,7 @@ object AutomationScripts {
                 return r.width > 0 && r.height > 0;
             }
             function findControlByLabel(re) {
-                var labels = document.querySelectorAll('label');
+                var labels = document.querySelectorAll('label, .mantine-InputWrapper-label');
                 for (var i = 0; i < labels.length; i++) {
                     var txt = (labels[i].innerText || labels[i].textContent || '').replace(/\s+/g, ' ').trim();
                     if (!re.test(txt)) continue;
@@ -1829,7 +1884,10 @@ object AutomationScripts {
                 for (var b = 0; b < btns.length; b++) {
                     if (!isVis(btns[b])) continue;
                     var bt = (btns[b].innerText || btns[b].textContent || '').trim().toLowerCase();
-                    if (bt.indexOf('pick a saved set') !== -1 || bt.indexOf('vltd activation') !== -1 || bt.indexOf('loading') !== -1) {
+                    if (bt.indexOf('pick a saved set') !== -1 ||
+                        bt.indexOf('manual entry') !== -1 ||
+                        bt.indexOf('vltd activation') !== -1 ||
+                        bt.indexOf('loading') !== -1) {
                         cmdCtrl = btns[b];
                         break;
                     }
@@ -1841,26 +1899,38 @@ object AutomationScripts {
             var curVal = ((cmdCtrl.tagName === 'INPUT' ? cmdCtrl.value : (cmdCtrl.innerText || cmdCtrl.textContent)) || '')
                 .trim().replace(/\s+/g, ' ').toLowerCase();
             if (curVal.indexOf('loading') !== -1) return 'LOADING';
-            if (curVal === 'vltd activation') {
+            if (curVal === 'vltd activation' ||
+                curVal.indexOf('vltd activation ') === 0 ||
+                curVal.indexOf('vltd activation·') === 0 ||
+                curVal.indexOf('vltd activation ·') === 0) {
                 return 'ALREADY_VLTD_ACTIVATION';
             }
             cmdCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try { cmdCtrl.focus(); } catch (ignore) {}
+            if (cmdCtrl.tagName === 'INPUT') {
+                try {
+                    cmdCtrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                } catch (ignore) {}
+            }
             cmdCtrl.click();
             return 'OPENED_CMD_SET';
         })();
     """.trimIndent()
 
     /**
-     * Clicks an option inside EITHER a Desktop Mantine [role="listbox"] OR a Mobile Mantine
-     * Drawer/Modal Sheet ([role="dialog"], .mantine-Drawer-content, .mantine-Modal-content).
+     * Scrolls to & clicks an option inside EITHER a Desktop Mantine [role="listbox"] (scrollable
+     * ScrollArea) OR a Mobile Mantine Full-Screen Modal / Bottom Drawer ([role="dialog"],
+     * [data-modal-content], [data-drawer-content]). Waits past GPSBull's 450ms Td() pointer-events
+     * tap-guard and uses the modal search box as fallback if needed.
      */
     fun gpsBullClickListboxOptionJs(
         optionValue: String,
         optionText: String,
-        altText: String = ""
+        altText: String = "",
+        dialogHint: String = ""
     ): String = """
         (function() {
-            function isVis(el) {
+            function isVisBox(el) {
                 if (!el) return false;
                 var st = window.getComputedStyle(el);
                 if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
@@ -1869,27 +1939,65 @@ object AutomationScripts {
                 var r = el.getBoundingClientRect();
                 return r.width > 0 && r.height > 0;
             }
+            function isOptionNotHidden(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                return !!st && st.display !== 'none' && st.visibility !== 'hidden';
+            }
+            function matchesText(txtLower, t1, t2) {
+                if (!txtLower) return false;
+                if (t1 && (txtLower === t1 ||
+                    txtLower.indexOf(t1 + ' ') === 0 ||
+                    txtLower.indexOf(t1 + '\u00b7') === 0 ||
+                    txtLower.indexOf(t1 + ' \u00b7') === 0)) {
+                    return true;
+                }
+                if (t2 && (txtLower === t2 ||
+                    txtLower.indexOf(t2 + ' ') === 0 ||
+                    txtLower.indexOf(t2 + '\u00b7') === 0 ||
+                    txtLower.indexOf(t2 + ' \u00b7') === 0)) {
+                    return true;
+                }
+                return false;
+            }
+            function scrollOptionIntoView(el) {
+                try {
+                    var parent = el.parentElement;
+                    while (parent && parent !== document.body) {
+                        var pst = window.getComputedStyle(parent);
+                        var ov = (pst && (pst.overflowY || pst.overflow)) || '';
+                        if ((parent.scrollHeight > parent.clientHeight + 2) &&
+                            (ov.indexOf('auto') !== -1 || ov.indexOf('scroll') !== -1 ||
+                             (parent.className && String(parent.className).indexOf('ScrollArea') !== -1))) {
+                            var pRect = parent.getBoundingClientRect();
+                            var eRect = el.getBoundingClientRect();
+                            parent.scrollTop += (eRect.top - pRect.top) - Math.max(0, (parent.clientHeight - eRect.height) / 2);
+                        }
+                        parent = parent.parentElement;
+                    }
+                } catch (ignore) {}
+                try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (ignore) {}
+            }
+
             var targetVal = ${q(optionValue.trim())};
             var targetTxt = ${q(optionText.trim().lowercase())};
             var altTxt = ${q(altText.trim().lowercase())};
+            var dlgHint = ${q(dialogHint.trim().lowercase())};
 
-            // 1. Desktop Mantine [role="listbox"]
+            // 1. Desktop Mantine [role="listbox"] (scrollable ScrollArea.Autosize)
             var listboxes = document.querySelectorAll('[role="listbox"]');
             var visibleCount = 0;
             for (var lbIdx = 0; lbIdx < listboxes.length; lbIdx++) {
                 var lb = listboxes[lbIdx];
-                if (!isVis(lb)) continue;
+                if (!isVisBox(lb)) continue;
                 visibleCount++;
                 var opts = lb.querySelectorAll('[role="option"]');
                 for (var i = 0; i < opts.length; i++) {
                     var opt = opts[i];
-                    if (!isVis(opt)) continue;
+                    if (!isOptionNotHidden(opt)) continue;
                     var val = (opt.getAttribute('value') || opt.getAttribute('data-value') || '').trim();
-                    var txt = (opt.innerText || opt.textContent || '').trim().replace(/\s+/g, ' ');
-                    var txtLower = txt.toLowerCase();
-                    if ((targetVal && val === targetVal) ||
-                        (targetTxt && txtLower === targetTxt) ||
-                        (altTxt && txtLower === altTxt)) {
+                    var txtLower = (opt.innerText || opt.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                    if ((targetVal && val === targetVal) || matchesText(txtLower, targetTxt, altTxt)) {
                         if (opt.getAttribute('aria-selected') === 'true' || opt.hasAttribute('data-combobox-selected')) {
                             try {
                                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -1897,31 +2005,76 @@ object AutomationScripts {
                             } catch (ignore) {}
                             return 'ALREADY_SELECTED';
                         }
+                        scrollOptionIntoView(opt);
+                        try {
+                            opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                        } catch (ignore) {}
                         opt.click();
                         return 'SELECTED';
                     }
                 }
             }
 
-            // 2. Mobile Mantine BottomSheet / Drawer / Modal picker (ei component)
-            var dialogs = document.querySelectorAll('[role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
-            for (var dIdx = 0; dIdx < dialogs.length; dIdx++) {
-                var dlg = dialogs[dIdx];
-                if (!isVis(dlg)) continue;
+            // 2. Mobile Mantine Full-Screen Modal (et/xx) & Bottom Drawer (Ct/bx) picker (ei component)
+            var rawDialogs = Array.from(document.querySelectorAll(
+                '[role="dialog"], [data-modal-content], [data-drawer-content], .mantine-Drawer-content, .mantine-Modal-content'
+            ));
+            var uniqueDialogs = [];
+            for (var rIdx = 0; rIdx < rawDialogs.length; rIdx++) {
+                if (uniqueDialogs.indexOf(rawDialogs[rIdx]) === -1 && isVisBox(rawDialogs[rIdx])) {
+                    uniqueDialogs.push(rawDialogs[rIdx]);
+                }
+            }
+            if (dlgHint && uniqueDialogs.length > 1) {
+                uniqueDialogs.sort(function(a, b) {
+                    var aLbl = ((a.getAttribute('aria-label') || '') + ' ' + (a.innerText || '').slice(0, 60)).toLowerCase();
+                    var bLbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '').slice(0, 60)).toLowerCase();
+                    var aHit = aLbl.indexOf(dlgHint) !== -1 ? 0 : 1;
+                    var bHit = bLbl.indexOf(dlgHint) !== -1 ? 0 : 1;
+                    return aHit - bHit;
+                });
+            }
+
+            var sawAnimating = false;
+            var searchInputToUse = null;
+            for (var dIdx = 0; dIdx < uniqueDialogs.length; dIdx++) {
+                var dlg = uniqueDialogs[dIdx];
                 visibleCount++;
                 var items = dlg.querySelectorAll('button, [role="button"], [role="option"], .mantine-UnstyledButton-root');
                 for (var j = 0; j < items.length; j++) {
                     var it = items[j];
-                    if (!isVis(it) || it.disabled) continue;
+                    if (it.disabled || !isOptionNotHidden(it)) continue;
                     var itTxt = (it.innerText || it.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
-                    if (!itTxt) continue;
-                    if ((targetTxt && itTxt === targetTxt) ||
-                        (altTxt && itTxt === altTxt) ||
-                        (targetTxt && itTxt.indexOf(targetTxt) !== -1 && itTxt.length <= targetTxt.length + 12)) {
-                        it.scrollIntoView({ behavior: 'instant', block: 'center' });
+                    if (!itTxt || itTxt === 'back' || itTxt === 'close') continue;
+                    if (matchesText(itTxt, targetTxt, altTxt) ||
+                        (targetTxt && itTxt.indexOf(targetTxt) !== -1 && itTxt.length <= targetTxt.length + 24)) {
+                        var itStyle = window.getComputedStyle(it);
+                        if (itStyle && itStyle.pointerEvents === 'none') {
+                            sawAnimating = true;
+                            continue;
+                        }
+                        scrollOptionIntoView(it);
                         it.click();
                         return 'SELECTED';
                     }
+                }
+                if (!searchInputToUse) {
+                    var si = dlg.querySelector('input[aria-label*="Search" i], input[placeholder*="Search" i]');
+                    if (si && isVisBox(si)) searchInputToUse = si;
+                }
+            }
+
+            if (sawAnimating) return 'ANIMATING';
+
+            // Mobile searchable modal fallback: type optionText into Search box so list filters down
+            if (searchInputToUse && targetTxt) {
+                var curSearch = (searchInputToUse.value || '').trim().toLowerCase();
+                if (curSearch !== targetTxt) {
+                    var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                    nativeSetter.call(searchInputToUse, ${q(optionText.trim())});
+                    searchInputToUse.dispatchEvent(new Event('input', { bubbles: true }));
+                    searchInputToUse.dispatchEvent(new Event('change', { bubbles: true }));
+                    return 'FILTERED';
                 }
             }
 
@@ -1944,7 +2097,7 @@ object AutomationScripts {
 
             var stateCtrl = document.querySelector('input[placeholder*="Select state" i]');
             if (!stateCtrl || !isVis(stateCtrl)) {
-                var labels = document.querySelectorAll('label');
+                var labels = document.querySelectorAll('label, .mantine-InputWrapper-label');
                 for (var i = 0; i < labels.length; i++) {
                     var ltxt = (labels[i].innerText || labels[i].textContent || '').replace(/\s+/g, ' ').trim();
                     if (!/^\s*state\b/i.test(ltxt)) continue;
@@ -1979,6 +2132,12 @@ object AutomationScripts {
                 return 'ALREADY_SELECTED';
             }
             stateCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try { stateCtrl.focus(); } catch (ignore) {}
+            if (stateCtrl.tagName === 'INPUT') {
+                try {
+                    stateCtrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                } catch (ignore) {}
+            }
             stateCtrl.click();
             return 'OPENED_STATE';
         })();
@@ -2091,17 +2250,24 @@ object AutomationScripts {
                 }
             } else {
                 // Mobile card layout (dc cards under Recent tab)
-                var allEls = document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div');
-                var seenCards = [];
-                for (var c = 0; c < allEls.length; c++) {
-                    var el = allEls[c];
+                var allEls = Array.from(document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div'));
+                function isMatchingCard(el) {
                     var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (!txt || txt.length > 420) continue;
-                    if (txt.indexOf(targetImei) === -1) continue;
-                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) continue;
-                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) continue;
-                    // Prefer leaf card (not wrapping parent container with multiple IMEIs)
-                    if (el.querySelector && el.querySelectorAll('div, span').length > 28) continue;
+                    if (!txt || txt.length > 480) return false;
+                    if (txt.indexOf(targetImei) === -1) return false;
+                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) return false;
+                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) return false;
+                    return !(el.querySelector && el.querySelectorAll('div, span').length > 40);
+                }
+                var candidates = allEls.filter(isMatchingCard);
+                var seenCards = [];
+                for (var c = 0; c < candidates.length; c++) {
+                    var el = candidates[c];
+                    var hasMatchingChild = candidates.some(function(other) {
+                        return other !== el && el.contains(other);
+                    });
+                    if (hasMatchingChild) continue;
+                    var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                     if (seenCards.indexOf(txt) === -1) {
                         seenCards.push(txt);
                         whenKeys.push(txt.slice(0, 120));
@@ -2117,7 +2283,7 @@ object AutomationScripts {
 
     /**
      * Reads ONLY a newly created Recent Commands row/card (compared against preSnapshotJson)
-     * across BOTH desktop tables AND mobile cards (`dc`: `completed` + `ack ✓` / `\bOK\b`).
+     * across BOTH desktop tables AND mobile cards (`dc`: `completed` + `aria-label="Ack OK"` / `ACK ✓` / `\bOK\b`).
      */
     fun gpsBullReadNewRecentCommandStatusJs(
         imei: String,
@@ -2167,22 +2333,32 @@ object AutomationScripts {
                             command: rowCmd,
                             status: rowStatus,
                             ackText: rowAck.trim(),
+                            ackOkAria: !!rows[i].querySelector('[aria-label="Ack OK"]'),
+                            nackAria: !!rows[i].querySelector('[aria-label="NACK"]'),
                             key: rowWhen + '|' + rowImei + '|' + rowCmd
                         });
                     }
                 }
             } else {
                 // Mobile card layout (dc cards under Recent tab)
-                var allEls = document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div');
-                var seenCards = [];
-                for (var c = 0; c < allEls.length; c++) {
-                    var el = allEls[c];
+                var allEls = Array.from(document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div'));
+                function isMatchingCard(el) {
                     var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (!txt || txt.length > 420) continue;
-                    if (txt.indexOf(targetImei) === -1) continue;
-                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) continue;
-                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) continue;
-                    if (el.querySelector && el.querySelectorAll('div, span').length > 28) continue;
+                    if (!txt || txt.length > 480) return false;
+                    if (txt.indexOf(targetImei) === -1) return false;
+                    if (targetCode !== '' && txt.indexOf(targetCode) === -1) return false;
+                    if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) return false;
+                    return !(el.querySelector && el.querySelectorAll('div, span').length > 40);
+                }
+                var candidates = allEls.filter(isMatchingCard);
+                var seenCards = [];
+                for (var c = 0; c < candidates.length; c++) {
+                    var el = candidates[c];
+                    var hasMatchingChild = candidates.some(function(other) {
+                        return other !== el && el.contains(other);
+                    });
+                    if (hasMatchingChild) continue;
+                    var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                     if (seenCards.indexOf(txt) !== -1) continue;
                     seenCards.push(txt);
                     var lower = txt.toLowerCase();
@@ -2195,6 +2371,8 @@ object AutomationScripts {
                         command: targetCode,
                         status: stVal,
                         ackText: txt,
+                        ackOkAria: !!el.querySelector('[aria-label="Ack OK"]'),
+                        nackAria: !!el.querySelector('[aria-label="NACK"]'),
                         key: txt.slice(0, 120)
                     });
                 }
@@ -2217,8 +2395,10 @@ object AutomationScripts {
             }
 
             var okRe = /\bOK\b/i;
-            var ackTick = picked.ackText.indexOf('ack ✓') !== -1 || picked.ackText.indexOf('ack\u2713') !== -1;
-            var ackCross = picked.ackText.indexOf('ack ✗') !== -1 || picked.ackText.indexOf('ack\u2717') !== -1;
+            var ackTickRe = /\back\s*\u2713/i;
+            var ackCrossRe = /\back\s*\u2717/i;
+            var ackTick = !!picked.ackOkAria || ackTickRe.test(picked.ackText);
+            var ackCross = !!picked.nackAria || ackCrossRe.test(picked.ackText);
             var badAckRe = /\b(NOT\s*OK|NOK|FAIL(?:ED)?|ERROR|INVALID|DENIED|TIMEOUT)\b/i;
             var isOk = picked.status.indexOf('completed') !== -1 &&
                 !ackCross &&

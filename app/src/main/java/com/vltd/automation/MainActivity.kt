@@ -568,6 +568,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                         }
                     }
                     updateVahanSessionBadge(safeUrl)
+                } else if (portal == PortalTab.GPSBULL && UrlValidator.isTrustedGpsBullUrl(safeUrl)) {
+                    view?.evaluateJavascript(AutomationScripts.installGpsBullBackgroundRafFixJs(), null)
                 }
                 updateBrowserStatusText(portal, safeUrl)
                 if (::engine.isInitialized) {

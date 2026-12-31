@@ -108,7 +108,7 @@
     <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
 
     <!-- Tab 3: Settings -->
-    <string name="section_app_updates_default">App Updates (v1.3.2)</string>
+    <string name="section_app_updates_default">App Updates (v1.3.3)</string>
     <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
     <string name="btn_clear_github_token">Clear Token</string>
     <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>
@@ -123,7 +123,7 @@
     <string name="btn_clear_vahan_login">Clear Login</string>
 
     <string name="section_gpsbull_login">GPSBull OTA Login (Encrypted)</string>
-    <string name="desc_gpsbull_login">Saved encrypted on this phone via EncryptedSharedPreferences. Used only if your GPSBull session expires.</string>
+    <string name="desc_gpsbull_login">Saved encrypted on this phone via Android Keystore AES-256-GCM. Used only if your GPSBull session expires.</string>
     <string name="hint_gpsbull_user">GPSBull Username / ID</string>
     <string name="hint_gpsbull_pass">GPSBull Password</string>
     <string name="btn_save_gpsbull_login">Save Login</string>

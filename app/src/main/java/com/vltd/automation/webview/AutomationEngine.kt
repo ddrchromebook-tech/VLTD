@@ -13,6 +13,7 @@ import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
+import com.vltd.automation.service.VahanSessionKeepAliveState
 import com.vltd.automation.storage.LocalMediaStorage
 import com.vltd.automation.util.NetworkResilience
 import kotlinx.coroutines.CancellationException
@@ -205,6 +206,7 @@ class AutomationEngine(
     ): String {
         if (webView === vahanWebView) {
             lastVahanActivityMs = System.currentTimeMillis()
+            VahanSessionKeepAliveState.recordForegroundActivity()
         }
         return withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main) {
@@ -247,7 +249,14 @@ class AutomationEngine(
                     ?: NavResult.Loaded(currentUrl(webView))
                 if (res is NavResult.Loaded) {
                     delay(300)
-                    if (portal == PortalTab.VAHAN) lastVahanActivityMs = System.currentTimeMillis()
+                    if (portal == PortalTab.VAHAN) {
+                        lastVahanActivityMs = System.currentTimeMillis()
+                        if (res.url.contains("/vltdmaker/vahan/user/", ignoreCase = true) &&
+                            !isVahanSessionExpiredUrl(res.url)
+                        ) {
+                            VahanSessionKeepAliveState.recordForegroundActivity()
+                        }
+                    }
                 }
                 res
             } finally {

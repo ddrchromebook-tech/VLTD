@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "1.2.3",
-  "title": "VLTD Automation v1.2.3",
-  "changelog": "- Removed WhatsApp Ask Bot IMEI lookup row from Add VLTD screen for a cleaner, faster form\n- Moved Vahan Serial Number input to the top so you can directly type or paste a Vahan Serial Number without needing a full *Details* message block\n- Smart Paste button handles both full *Details* blocks and standalone Vahan Serial Numbers cleanly, auto-cleaning spaces/prefixes and keeping Parsed Mapping Preview accurate",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.2.3/VLTD-Automation-v1.2.3.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.2.3"
+  "versionCode": 7,
+  "versionName": "1.3.0",
+  "title": "VLTD Automation v1.3.0",
+  "changelog": "- Applied exact CGM slate-dark (#161E27) + warm bronze (#8A6834) theme, clean 12dp CGM cards, single-line dark toolbar, and CGM-matched font sizes (14sp standard inputs/buttons/switches, 15sp headings/CTAs, 13sp status, 12sp compact controls/previews) across all tabs\n- Added Doze-resilient All-Day Background Vahan Keep-Alive Service (native HTTPS CookieManager pings every 2.5 min via AlarmManager + network-recovery pings + 90s resume catch-up) so Vahan stays logged in all day even when switching to WhatsApp/Camera or locking the screen\n- Added live Keep-Alive status & 1-tap Battery Unrestricted shortcut in Settings for Oppo/Realme/Xiaomi phones",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.0/VLTD-Automation-v1.3.0.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.0"
 }

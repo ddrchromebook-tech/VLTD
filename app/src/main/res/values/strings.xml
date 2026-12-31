@@ -111,7 +111,7 @@
     <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
 
     <!-- Tab 3: Settings -->
-    <string name="section_app_updates_default">App Updates (v1.2.0)</string>
+    <string name="section_app_updates_default">App Updates (v1.3.0)</string>
     <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
     <string name="btn_clear_github_token">Clear Token</string>
     <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>
@@ -128,7 +128,10 @@
     <string name="section_workflow_settings">Workflow &amp; Session Settings</string>
     <string name="hint_ota_state">GPSBull OTA State (exact spelling: Gujrat)</string>
     <string name="hint_poll_seconds">Status Poll Interval (seconds, default 5)</string>
-    <string name="switch_keep_alive">Vahan Session Keep-Alive (every 4 min)</string>
+    <string name="switch_keep_alive">All-Day Vahan Keep-Alive (every 2.5 min, background)</string>
+    <string name="keep_alive_status_default">All-Day Keep-Alive: Waiting for Vahan login…</string>
+    <string name="btn_battery_unrestricted">Allow All-Day Background (Battery)</string>
+    <string name="desc_keep_alive_battery">Set battery to Unrestricted on Oppo/Realme/Xiaomi so Vahan stays logged in all day even when screen is off.</string>
     <string name="btn_save_settings">Save Settings</string>
     <string name="btn_clear_drafts">Clear Saved Drafts</string>
 

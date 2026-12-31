@@ -4,17 +4,17 @@
         <item name="colorPrimary">@color/vltd_primary</item>
         <item name="colorOnPrimary">@color/vltd_on_primary</item>
         <item name="colorPrimaryContainer">@color/vltd_primary_container</item>
-        <item name="colorOnPrimaryContainer">@color/vltd_text</item>
+        <item name="colorOnPrimaryContainer">@color/vltd_toolbar</item>
 
         <item name="colorSecondary">@color/vltd_primary_light</item>
         <item name="colorOnSecondary">@color/vltd_on_primary</item>
         <item name="colorSecondaryContainer">@color/vltd_primary_container</item>
-        <item name="colorOnSecondaryContainer">@color/vltd_text</item>
+        <item name="colorOnSecondaryContainer">@color/vltd_toolbar</item>
 
-        <item name="colorTertiary">@color/vltd_accent_saffron_dark</item>
+        <item name="colorTertiary">@color/vltd_primary</item>
         <item name="colorOnTertiary">@color/vltd_on_primary</item>
-        <item name="colorTertiaryContainer">@color/vltd_accent_saffron_container</item>
-        <item name="colorOnTertiaryContainer">@color/vltd_on_saffron_container</item>
+        <item name="colorTertiaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnTertiaryContainer">@color/vltd_toolbar</item>
 
         <item name="colorSurface">@color/vltd_card</item>
         <item name="colorOnSurface">@color/vltd_text</item>

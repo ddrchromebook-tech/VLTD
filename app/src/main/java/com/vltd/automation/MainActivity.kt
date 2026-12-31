@@ -15,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.method.ScrollingMovementMethod
@@ -68,8 +70,13 @@ import com.vltd.automation.model.PortalTab
 import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.model.SelectOption
+import com.vltd.automation.network.KeepAliveOutcome
+import com.vltd.automation.network.VahanKeepAliveClient
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
+import com.vltd.automation.service.KeepAliveSnapshot
+import com.vltd.automation.service.VahanSessionKeepAliveService
+import com.vltd.automation.service.VahanSessionKeepAliveState
 import com.vltd.automation.storage.LocalMediaStorage
 import com.vltd.automation.update.AppUpdateChecker
 import com.vltd.automation.update.AppUpdateInfo
@@ -127,9 +134,14 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var lastKnownVahanSerial: String = ""
     private var lastBackPressMs: Long = 0L
     private var legacyStoragePermissionRequested: Boolean = false
+    private var notificationPermissionRequested: Boolean = false
 
     @Volatile
     private var lastKeepAliveMs: Long = 0L
+
+    private val keepAliveStateListener: (KeepAliveSnapshot) -> Unit = { snap ->
+        runUiIfAlive { renderKeepAliveStatus(snap) }
+    }
 
     @Volatile
     private var pendingAutoUploadUri: Uri? = null
@@ -162,6 +174,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
         }
     }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     private val webFileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -220,6 +236,9 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.tvPersistentAlertBody.movementMethod = ScrollingMovementMethod()
 
         setupWebViews()
+        VahanSessionKeepAliveState.cachedUserAgent =
+            NetworkResilience.sanitizeWebViewUserAgent(binding.vahanWebView.settings.userAgentString)
+        VahanSessionKeepAliveState.addListener(keepAliveStateListener)
 
         engine = AutomationEngine(
             vahanWebView = binding.vahanWebView,
@@ -277,7 +296,21 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         super.onResume()
         if (::binding.isInitialized) {
             binding.vahanWebView.onResume()
+            binding.vahanWebView.resumeTimers()
             binding.gpsBullWebView.onResume()
+            binding.gpsBullWebView.resumeTimers()
+            updateBatteryOptimizationButton()
+            renderKeepAliveStatus(VahanSessionKeepAliveState.snapshot)
+
+            val vahanUrl = binding.vahanWebView.url.orEmpty()
+            val loggedIn = isVahanLoggedInUrl(vahanUrl)
+            if (loggedIn && prefs.keepAliveEnabled) {
+                ensureKeepAliveServiceRunning()
+                val elapsed = System.currentTimeMillis() - VahanSessionKeepAliveState.snapshot.lastPingOkMs
+                if (currentJob?.isActive != true && elapsed > KEEP_ALIVE_RESUME_THRESHOLD_MS) {
+                    triggerImmediateNativeKeepAlive(quiet = true)
+                }
+            }
         }
     }
 
@@ -292,6 +325,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     override fun onDestroy() {
+        VahanSessionKeepAliveState.removeListener(keepAliveStateListener)
+        VahanSessionKeepAliveState.isAutomationBusy = false
         currentJob?.cancel()
         updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
@@ -1016,22 +1051,175 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    private fun isVahanLoggedInUrl(url: String): Boolean =
+        url.isNotBlank() &&
+            UrlValidator.isTrustedVahanUrl(url) &&
+            url.contains("/vltdmaker/vahan/user/", ignoreCase = true) &&
+            VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.none { url.contains(it, ignoreCase = true) }
+
     private fun updateVahanSessionBadge(url: String) {
+        val explicitExpired = url.isNotBlank() &&
+            VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any { url.contains(it, ignoreCase = true) }
         val expired = url.isBlank() ||
             !UrlValidator.isTrustedVahanUrl(url) ||
-            VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any { url.contains(it, ignoreCase = true) }
+            explicitExpired
         when {
             expired -> {
+                if (explicitExpired && VahanSessionKeepAliveState.snapshot.running) {
+                    VahanSessionKeepAliveService.stop(applicationContext)
+                }
                 binding.tvSessionBadge.text = getString(R.string.session_badge_default)
                 binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_warning))
             }
             url.contains("/vltdmaker/vahan/user/", ignoreCase = true) -> {
-                binding.tvSessionBadge.text = "Vahan Active • Ready for automation"
+                VahanSessionKeepAliveState.recordForegroundActivity()
+                if (prefs.keepAliveEnabled) {
+                    ensureKeepAliveServiceRunning()
+                }
+                val snap = VahanSessionKeepAliveState.snapshot
+                val pingSuffix = if (prefs.keepAliveEnabled) {
+                    val t = if (snap.lastPingOkMs > 0L) {
+                        SimpleDateFormat("hh:mm a", Locale.US).format(Date(snap.lastPingOkMs))
+                    } else {
+                        "ON"
+                    }
+                    " • All-Day Keep-Alive ($t)"
+                } else {
+                    " • Ready for automation"
+                }
+                binding.tvSessionBadge.text = "Vahan Active$pingSuffix"
                 binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_success))
             }
             else -> {
                 binding.tvSessionBadge.text = "Loading Vahan portal..."
                 binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_muted))
+            }
+        }
+    }
+
+    private fun ensureKeepAliveServiceRunning() {
+        if (!prefs.keepAliveEnabled) return
+        requestNotificationPermissionIfNeeded()
+        val ua = if (::binding.isInitialized) {
+            NetworkResilience.sanitizeWebViewUserAgent(binding.vahanWebView.settings.userAgentString)
+        } else {
+            VahanSessionKeepAliveState.cachedUserAgent
+        }
+        VahanSessionKeepAliveService.start(applicationContext, ua)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationPermissionRequested) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionRequested = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun renderKeepAliveStatus(snap: KeepAliveSnapshot) {
+        if (!::binding.isInitialized) return
+        val timeText = if (snap.lastPingOkMs > 0L) {
+            SimpleDateFormat("hh:mm a", Locale.US).format(Date(snap.lastPingOkMs))
+        } else {
+            "—"
+        }
+        binding.tvKeepAliveStatus.text = when {
+            !prefs.keepAliveEnabled -> "All-Day Keep-Alive: Disabled"
+            snap.running && snap.sessionAlive ->
+                "All-Day Keep-Alive: Active ✓ • Last ping $timeText (${snap.successfulPings} OK)"
+            snap.running ->
+                "All-Day Keep-Alive: Active (${snap.lastDetail.ifBlank { "monitoring" }})"
+            snap.lastDetail.isNotBlank() && !snap.sessionAlive && snap.lastPingOkMs > 0L ->
+                "Session ended: ${snap.lastDetail}"
+            else -> getString(R.string.keep_alive_status_default)
+        }
+        binding.tvKeepAliveStatus.setTextColor(
+            ContextCompat.getColor(
+                this,
+                when {
+                    snap.running && snap.sessionAlive -> R.color.vltd_success
+                    snap.running -> R.color.vltd_warning
+                    else -> R.color.vltd_muted
+                }
+            )
+        )
+
+        val curUrl = binding.vahanWebView.url.orEmpty()
+        if (isVahanLoggedInUrl(curUrl) && snap.sessionAlive) {
+            val badgeSuffix = if (prefs.keepAliveEnabled && snap.lastPingOkMs > 0L) {
+                " • All-Day Keep-Alive ($timeText)"
+            } else {
+                " • Ready for automation"
+            }
+            binding.tvSessionBadge.text = "Vahan Active$badgeSuffix"
+            binding.tvSessionBadge.setTextColor(ContextCompat.getColor(this, R.color.vltd_success))
+        }
+    }
+
+    private fun triggerImmediateNativeKeepAlive(quiet: Boolean) {
+        val ua = NetworkResilience.sanitizeWebViewUserAgent(binding.vahanWebView.settings.userAgentString)
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { VahanKeepAliveClient.ping(ua) }
+            runUiIfAlive {
+                when (res.outcome) {
+                    KeepAliveOutcome.ALIVE -> {
+                        lastKeepAliveMs = System.currentTimeMillis()
+                        VahanSessionKeepAliveState.update {
+                            it.copy(
+                                sessionAlive = true,
+                                lastPingOkMs = lastKeepAliveMs,
+                                successfulPings = it.successfulPings + 1,
+                                consecutiveErrors = 0,
+                                lastDetail = res.detail
+                            )
+                        }
+                        if (prefs.keepAliveEnabled) {
+                            ensureKeepAliveServiceRunning()
+                        }
+                        updateVahanSessionBadge(binding.vahanWebView.url.orEmpty())
+                        if (!quiet) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Vahan session active & all-day keep-alive ON ✓",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+
+                    KeepAliveOutcome.EXPIRED, KeepAliveOutcome.NO_SESSION -> {
+                        VahanSessionKeepAliveService.stop(applicationContext)
+                        VahanSessionKeepAliveState.markSessionExpired(res.detail)
+                        updateVahanSessionBadge(VahanConstants.VAHAN_LOGIN_URL)
+                        if (!quiet) {
+                            onStatus(
+                                "Vahan login required — tap Open Browser to sign in & solve CAPTCHA.",
+                                BannerSeverity.WARNING,
+                                isRunning = currentJob?.isActive == true
+                            )
+                        } else {
+                            showPersistentAlert(
+                                "Vahan Session Expired",
+                                "Please log in & solve CAPTCHA in Browser tab (your form data is saved).",
+                                isError = false
+                            )
+                        }
+                    }
+
+                    KeepAliveOutcome.TRANSIENT_ERROR, KeepAliveOutcome.AUTH_CHALLENGE -> {
+                        if (!quiet) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Parivahan busy (${res.detail}) — session kept, auto-retrying.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
             }
         }
     }
@@ -1184,31 +1372,20 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.btnVerifySession.setOnClickListener {
             val url = binding.vahanWebView.url.orEmpty()
             updateVahanSessionBadge(url)
-            val expired = url.isBlank() ||
-                !UrlValidator.isTrustedVahanUrl(url) ||
-                VahanConstants.VAHAN_SESSION_EXPIRED_MARKERS.any { url.contains(it, ignoreCase = true) }
-            if (expired) {
+            if (currentJob?.isActive == true) {
+                Toast.makeText(this, "Automation is running — session active.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!VahanKeepAliveClient.hasSessionCookie() && !isVahanLoggedInUrl(url)) {
                 onStatus(
                     "Vahan login required — tap Open Browser to sign in & solve CAPTCHA.",
                     BannerSeverity.WARNING,
-                    isRunning = currentJob?.isActive == true
+                    isRunning = false
                 )
                 return@setOnClickListener
             }
-            lifecycleScope.launch {
-                val triggered = engine.triggerVahanKeepAlive(
-                    isAutomationBusy = currentJob?.isActive == true,
-                    force = true
-                )
-                runUiIfAlive {
-                    if (triggered) {
-                        lastKeepAliveMs = System.currentTimeMillis()
-                        Toast.makeText(this@MainActivity, "Checking Vahan session...", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Automation is running — session active.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            Toast.makeText(this, "Verifying Vahan session...", Toast.LENGTH_SHORT).show()
+            triggerImmediateNativeKeepAlive(quiet = false)
         }
 
         binding.btnStopAutomation.setOnClickListener { stopRunningAutomation() }
@@ -1855,6 +2032,25 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.etOtaState.setText(prefs.otaState)
         binding.etPollSeconds.setText(prefs.pollIntervalSeconds.toString())
         binding.switchKeepAlive.isChecked = prefs.keepAliveEnabled
+        binding.switchKeepAlive.setOnCheckedChangeListener { _, isChecked ->
+            prefs.keepAliveEnabled = isChecked
+            if (isChecked) {
+                if (isVahanLoggedInUrl(binding.vahanWebView.url.orEmpty()) || VahanKeepAliveClient.hasSessionCookie()) {
+                    ensureKeepAliveServiceRunning()
+                }
+                logActivity("Enabled all-day Vahan background Keep-Alive.")
+            } else {
+                VahanSessionKeepAliveService.stop(applicationContext)
+                logActivity("Disabled Vahan background Keep-Alive.")
+            }
+            renderKeepAliveStatus(VahanSessionKeepAliveState.snapshot)
+        }
+
+        binding.btnBatteryOptimization.setOnClickListener {
+            openBatteryOptimizationSettings()
+        }
+        updateBatteryOptimizationButton()
+        renderKeepAliveStatus(VahanSessionKeepAliveState.snapshot)
 
         binding.btnSaveWorkflowSettings.setOnClickListener {
             prefs.otaState = binding.etOtaState.text?.toString().orEmpty()
@@ -1865,6 +2061,14 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             // Reflect clamped/defaulted values back into EditTexts
             binding.etOtaState.setText(prefs.otaState)
             binding.etPollSeconds.setText(prefs.pollIntervalSeconds.toString())
+
+            if (prefs.keepAliveEnabled) {
+                if (isVahanLoggedInUrl(binding.vahanWebView.url.orEmpty()) || VahanKeepAliveClient.hasSessionCookie()) {
+                    ensureKeepAliveServiceRunning()
+                }
+            } else {
+                VahanSessionKeepAliveService.stop(applicationContext)
+            }
 
             logActivity("Updated workflow settings (OTA State=${prefs.otaState}, Poll=${prefs.pollIntervalSeconds}s).")
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
@@ -2417,10 +2621,49 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         return tab1Veh.ifBlank { binding.etActVehicleNo.text?.toString().orEmpty() }.trim().uppercase()
     }
 
+    private fun updateBatteryOptimizationButton() {
+        if (!::binding.isInitialized) return
+        val ignoring = isIgnoringBatteryOptimizations()
+        binding.btnBatteryOptimization.text = if (ignoring) {
+            "Battery: Unrestricted ✓ (All-Day Ready)"
+        } else {
+            getString(R.string.btn_battery_unrestricted)
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        val opened = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!opened) {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = "package:$packageName".toUri()
+                    }
+                )
+            }.onFailure {
+                Toast.makeText(this, "Open Android Settings → Apps → VLTD Automation → Battery → Unrestricted", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun runExclusiveJob(block: suspend () -> Unit) {
         val prev = currentJob
         currentJob = lifecycleScope.launch {
             prev?.cancelAndJoin()
+            VahanSessionKeepAliveState.isAutomationBusy = true
             try {
                 block()
             } catch (ce: CancellationException) {
@@ -2433,6 +2676,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 )
             } finally {
                 if (currentJob === coroutineContext[Job]) {
+                    VahanSessionKeepAliveState.isAutomationBusy = false
                     runUiIfAlive { setRunningButtonsVisible(false) }
                 }
             }
@@ -2440,25 +2684,19 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun startVahanKeepAliveLoop() {
+        // In-process fallback loop (works alongside VahanSessionKeepAliveService even if an OEM delays alarms)
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (isActive) {
-                    val elapsed = System.currentTimeMillis() - lastKeepAliveMs
-                    val waitMs = (KEEP_ALIVE_INTERVAL_MS - elapsed).coerceAtLeast(0L)
-                    if (waitMs > 0L) {
-                        delay(waitMs)
-                    }
-                    if (!isActive) break
-                    if (prefs.keepAliveEnabled) {
-                        val busy = currentJob?.isActive == true
-                        val triggered = engine.triggerVahanKeepAlive(isAutomationBusy = busy, force = false)
-                        if (triggered) {
-                            lastKeepAliveMs = System.currentTimeMillis()
-                        } else {
-                            delay(30_000L)
-                        }
-                    } else {
-                        lastKeepAliveMs = System.currentTimeMillis()
+                    delay(60_000L)
+                    if (!isActive || !prefs.keepAliveEnabled) continue
+                    if (currentJob?.isActive == true) continue
+                    val vahanUrl = binding.vahanWebView.url.orEmpty()
+                    if (!isVahanLoggedInUrl(vahanUrl)) continue
+                    val lastOk = maxOf(lastKeepAliveMs, VahanSessionKeepAliveState.snapshot.lastPingOkMs)
+                    val elapsed = System.currentTimeMillis() - lastOk
+                    if (elapsed >= KEEP_ALIVE_INTERVAL_MS) {
+                        triggerImmediateNativeKeepAlive(quiet = true)
                     }
                 }
             }
@@ -2987,7 +3225,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         private const val JS_BRIDGE_NAME = "AndroidBridge"
         private const val UI_DRAFT_PREFS_NAME = "vltd_ui_drafts"
         private const val KEY_UI_RECEIPT_VEH = "draft_receipt_veh"
-        private const val KEEP_ALIVE_INTERVAL_MS = 4 * 60 * 1000L
+        private const val KEEP_ALIVE_INTERVAL_MS = 150_000L // 2.5 min
+        private const val KEEP_ALIVE_RESUME_THRESHOLD_MS = 90_000L // 90s resume catch-up (matches CGM)
         private const val AUTO_UPLOAD_TTL_MS = 5_000L
         private const val POPUP_CAPTURE_TIMEOUT_MS = 15_000L
         private const val MAX_MAIN_FRAME_RETRIES = 3

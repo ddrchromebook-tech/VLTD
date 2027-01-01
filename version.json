@@ -1,8 +1,8 @@
 {
-  "versionCode": 11,
-  "versionName": "1.3.4",
-  "title": "VLTD Automation v1.3.4",
-  "changelog": "- Fixed in-app updater APK signing check on Android 13/14 (AOSP #243324820) and Android 7-8.1, plus strict path-traversal, redirect, and versionCode anti-downgrade hardening\n- Hardened Android Keystore AES-256-GCM vault with AAD binding, all vehicle/PII draft encryption (including Receipt vehicle draft), safe legacy migration without data loss, and non-blocking reads\n- Fixed All-Day Vahan Keep-Alive Foreground Service crashes on Android 12-15: switched alarm wakeups to non-exported BroadcastReceiver, added single-flight cancellable keep-alive pings, synchronous bounded WakeLock, and eliminated zombie notifications\n- Fixed WebView renderer recovery (automatic recreation on onRenderProcessGone), STOP button busy-flag/concurrency race, clipboard paste crashes, dropdown filter lock-in, and edge-to-edge IME/cutout layout\n- Hardened Automation Engine & JS scripts: API 24 scrollIntoView/AbortController compatibility, transfer-ID correlated receipt capture, safe PixelCopy bitmap ownership, false-success guards on uploads/502 retries, and expanded 60-test verification suite",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.4/VLTD-Automation-v1.3.4.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.4"
+  "versionCode": 12,
+  "versionName": "1.3.5",
+  "title": "VLTD Automation v1.3.5",
+  "changelog": "- Migrated portal URLs strictly to HTTPS https://vahan.parivahan.gov.in/vltdmaker/vahan (removed localhost cleartext exceptions, restored Secure cookie clearing & *.parivahan.gov.in allowlist)\n- Integrated AIS-140 VLTD dual-port TCP packet simulator (LGN/HEL/PVT -> :9031, EMR/SEM -> :9032) with strict skip-GREEN / push-only-RED automation, RTO GPS lookup, and Google Maps/geo: link parsing\n- Fixed PVT TCP reliability: IPv4-first DNS resolution (with Jio 5G NAT64 fallback), 10s timeout, automatic retry with backoff on ECONNREFUSED/timeouts, rapid-tap protection, and Parivahan port mismatch warnings\n- Receipt & Upload upgrades: single-page A4 Portrait (595x842 pt) PDF auto-compressed <= 80 KB (valid ISO 32000-1 binary header, no double compression), bracket-free VLTD <ID>.pdf rename, auto-select Doc Type = Fitment Letter ('R'), and 4 MB upload guard\n- Full Engine Number auto-trims to last 5 chars (maxLength raised 5 -> 30 with live preview), added CrashGuard + VltdApplication crash recovery, OOM screenshot fallback, and locale-safe casing (80/80 unit tests passing)",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.5/VLTD-Automation-v1.3.5.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.5"
 }

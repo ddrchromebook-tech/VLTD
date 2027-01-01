@@ -1,0 +1,203 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VLTD Automation</string>
+
+    <!-- Bottom Navigation & Menus -->
+    <string name="tab_automation">Automate</string>
+    <string name="tab_browser">Browser</string>
+    <string name="tab_settings">Settings</string>
+    <string name="menu_saved_files">Saved Screenshots &amp; PDFs</string>
+    <string name="menu_check_updates">Check for Updates</string>
+
+    <!-- Persistent Alert Banner -->
+    <string name="alert_default_title">Alert</string>
+    <string name="btn_ok">OK</string>
+    <string name="cd_dismiss_alert">Dismiss alert banner</string>
+
+    <!-- Workflow Mode Switcher -->
+    <string name="mode_add_vltd">Add VLTD</string>
+    <string name="mode_activation">Activate</string>
+    <string name="mode_simulator">Simulate</string>
+    <string name="mode_receipt">Receipt</string>
+
+    <!-- Portal Sessions Card -->
+    <string name="section_portal_sessions">Portal Sessions</string>
+    <string name="btn_stop">STOP</string>
+    <string name="cd_stop_automation">Stop running automation</string>
+    <string name="session_badge_default">CAPTCHA Login Required (tap Open Browser)</string>
+    <string name="btn_verify">Verify</string>
+    <string name="btn_open_browser">Open Browser</string>
+    <string name="switch_auto_open_browser">Auto-open Browser on Save / OTP / Login</string>
+
+    <!-- Section 1: Add New VLTD -->
+    <string name="section_gpsbull_details">VLTD Device Details</string>
+    <string name="btn_paste">Paste</string>
+    <string name="btn_clear">Clear</string>
+    <string name="hint_vahan_serial">Vahan Serial Number* (enter directly or paste)</string>
+    <string name="hint_raw_details">Optional: Paste *Details* ✓ message block to auto-extract</string>
+
+    <string name="section_vehicle_details">Vehicle Details</string>
+    <string name="btn_old_vehicle">Old Vehicle</string>
+    <string name="btn_new_vehicle">New Vehicle</string>
+    <string name="hint_old_reg_no">Vehicle Reg No (e.g., GJ01XX0001)</string>
+    <string name="hint_chassis_no">Vehicle Chassis No*</string>
+    <string name="hint_engine_last5">Vehicle Engine No (full or last 5)*</string>
+    <string name="hint_vehicle_state">Vehicle State (default Gujarat)</string>
+    <string name="hint_select_rto">Select RTO* (38 Gujarat RTOs)</string>
+    <string name="hint_select_rto_other">Select RTO (on Vahan page)</string>
+
+    <string name="section_parsed_preview">Parsed Mapping Preview</string>
+    <string name="parsed_preview_placeholder">Maker    : TRIPPLE7BULL INNOVATIONS PVT LTD\nModel    : GPSBULL-4G\nProvider : Growspace\nSerial   : (enter serial or paste details above)</string>
+    <string name="btn_start_add_vltd">Start Add VLTD → Get Details</string>
+    <string name="btn_capture_screenshot">Capture Portal Error Screenshot</string>
+
+    <!-- Section 2: Activation & OTA -->
+    <string name="section_activation_input">Activation &amp; GPSBull OTA Input</string>
+    <string name="hint_vehicle_reg_or_chassis">Vehicle Reg / Chassis No*</string>
+    <string name="hint_target_imei">Target IMEI (15 digits)</string>
+    <string name="hint_actv_code">ACTV Code</string>
+    <string name="hint_customer_name">Customer Name (for final 7/7 OTP form)</string>
+    <string name="hint_customer_mobile">Customer Mobile (10 digits)</string>
+    <string name="switch_auto_monitor">Auto-poll portal checks until 7/7 green</string>
+    <string name="switch_auto_simulate">Auto-simulate missing VLTD packets (LGN/HEL/PVT/EMR/SEM)</string>
+    <string name="switch_enable_gpsbull_ota">Enable GPSBull OTA (E-SIM → ACTV SMS)</string>
+
+    <string name="section_live_status">Live 7-Check Activation Status</string>
+    <string name="chip_login">Login</string>
+    <string name="chip_pvt">PVT</string>
+    <string name="chip_health">Health</string>
+    <string name="chip_emr_on">EMR ON</string>
+    <string name="chip_emr_off">EMR OFF</string>
+    <string name="chip_esim">E-SIM</string>
+    <string name="chip_actv_sms">ACTV SMS</string>
+    <string name="cd_chip_login">Login packet check status</string>
+    <string name="cd_chip_pvt">PVT tracking packet check status</string>
+    <string name="cd_chip_health">Health packet check status</string>
+    <string name="cd_chip_emr_on">Emergency ON alert check status</string>
+    <string name="cd_chip_emr_off">Emergency OFF alert check status</string>
+    <string name="cd_chip_esim">E-SIM status check</string>
+    <string name="cd_chip_actv_sms">Activation SMS packet check status</string>
+    <string name="activation_detail_default">Tap Check Status to fetch live IMEI, E-SIM &amp; ACTV code.</string>
+    <string name="btn_run_esim_ota">Run Auto-Simulate → 7/7 Flow</string>
+    <string name="btn_run_esim_ota_with_gpsbull">Run E-SIM → OTA → Simulate Flow</string>
+    <string name="btn_run_esim_ota_only">Run E-SIM → OTA ACTV Flow</string>
+    <string name="btn_run_monitor_only">Monitor Portal Checks → 7/7</string>
+    <string name="btn_check_status">Check Status</string>
+    <string name="btn_fill_final_activation">7/7 → OTP</string>
+    <string name="btn_act_push_five_packets">Push Missing (Red) Packets → Refresh</string>
+    <string name="cd_fill_final_activation">Fill final 7 of 7 activation OTP form</string>
+
+    <!-- Section 2.5: VLTD Packet Simulator -->
+    <string name="section_sim_hero">AIS-140 VLTD Packet Simulator</string>
+    <string name="sim_status_stopped">STOPPED</string>
+    <string name="sim_tx_default">TX: 0</string>
+    <string name="sim_target_default">Target: localhost | Primary :9031 | Emergency :9032</string>
+    <string name="sim_filter_default">Red-Only Filter: Pending [LGN, HEL, PVT, EMR, SEM]</string>
+    <string name="sim_last_detail_default">Ready — skips completed GREEN checks and pushes only remaining RED packets</string>
+    <string name="btn_sim_start">Start Continuous Simulator (Red-Only)</string>
+    <string name="btn_sim_stop">Stop Simulator</string>
+    <string name="btn_sim_push_all_five">Push Missing (Red) Packets Once</string>
+
+    <string name="section_sim_device">Device &amp; TCP Server Config</string>
+    <string name="hint_sim_imei">Device IMEI (15 digits)*</string>
+    <string name="hint_sim_vreg">Vehicle Reg No (e.g., GJ16AB1234)</string>
+    <string name="hint_sim_host">TCP Server Host (default: localhost)</string>
+    <string name="hint_sim_primary_port">Primary Port</string>
+    <string name="hint_sim_emergency_port">Emergency Port</string>
+    <string name="hint_sim_interval">Interval (sec)</string>
+    <string name="hint_sim_vendor">Vendor ID</string>
+    <string name="hint_sim_firmware">Firmware</string>
+
+    <string name="section_sim_location">GPS &amp; RTO Coordinates</string>
+    <string name="hint_sim_location_link">Paste Google Maps / WhatsApp location link or lat, lon</string>
+    <string name="btn_sim_extract_link">Extract</string>
+    <string name="hint_sim_rto">RTO Location (Gujarat / DD / DN)</string>
+    <string name="hint_sim_lat">Latitude (°N)</string>
+    <string name="hint_sim_lon">Longitude (°E)</string>
+    <string name="sim_rto_coords_default">GPS Target: 21.705100°N, 72.995900°E (Bharuch)</string>
+
+    <string name="section_sim_manual_push">Manual &amp; Emergency Packet Triggers</string>
+    <string name="desc_sim_manual_push">Primary (:9031): LGN, HEL, PVT • Emergency (:9032): SOS ON (EMR), SOS OFF (SEM)</string>
+    <string name="btn_push_lgn">1. LGN</string>
+    <string name="btn_push_hel">2. HEL</string>
+    <string name="btn_push_pvt">3. PVT</string>
+    <string name="btn_push_emr">4. SOS ON (EMR)</string>
+    <string name="btn_push_sem">5. SOS OFF (SEM)</string>
+
+    <string name="section_sim_logs">Live Socket Packet Log</string>
+    <string name="sim_logs_empty">No packets transmitted yet.</string>
+
+    <!-- Settings: VLTD Simulator Card -->
+    <string name="section_sim_settings">VLTD Packet Simulator Defaults</string>
+    <string name="desc_sim_settings">Dual-port AIS-140 TCP target for optional local packet simulator testing. If running the TCP simulator on a USB PC, run: adb reverse tcp:9031 tcp:9031 &amp;&amp; adb reverse tcp:9032 tcp:9032</string>
+    <string name="btn_save_sim_settings">Save Simulator Settings</string>
+
+    <!-- Section 3: Fitment Receipt & Upload -->
+    <string name="section_receipt_upload">Fitment Receipt &amp; Upload Letter</string>
+    <string name="desc_receipt_upload">Downloads receipt PDF renamed with the vehicle number at the end, then uploads it to Fitment Letter.</string>
+    <string name="selected_pdf_default">PDF: Not downloaded yet</string>
+    <string name="btn_pick_pdf">Pick PDF</string>
+    <string name="btn_saved_files">Saved Files</string>
+    <string name="btn_full_receipt_upload">Download → Rename → Upload Letter</string>
+    <string name="btn_download_receipt">1. Print &amp; Rename</string>
+    <string name="btn_upload_letter">2. Upload Letter</string>
+
+    <!-- Persistent Live Status Footer -->
+    <string name="last_status_default">Ready — Login on Vahan (Browser tab), then start your workflow.</string>
+
+    <!-- Tab 2: Built-In Browser -->
+    <string name="browser_status_default">Log in &amp; solve CAPTCHA here. Session stays active all day.</string>
+    <string name="btn_browser_login">Login</string>
+    <string name="btn_browser_reload">Reload</string>
+    <string name="btn_browser_shot">Shot</string>
+    <string name="cd_browser_shot">Capture screenshot of current portal page</string>
+    <string name="btn_go_automate">Go Automate</string>
+    <string name="cd_vahan_webview">Vahan Parivahan VLTD Maker portal browser</string>
+    <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
+
+    <!-- Tab 3: Settings -->
+    <string name="section_app_updates_default">App Updates</string>
+    <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
+    <string name="btn_clear_github_token">Clear Token</string>
+    <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>
+    <string name="btn_check_updates">Check for Updates</string>
+    <string name="btn_github_releases">GitHub Releases</string>
+
+    <string name="section_vahan_login">Vahan Portal Login (Auto-Fill)</string>
+    <string name="desc_vahan_login">Saved encrypted on this phone. Automatically fills User ID &amp; Password on Vahan login page (enter CAPTCHA manually).</string>
+    <string name="hint_vahan_user">Vahan User ID</string>
+    <string name="hint_vahan_pass">Vahan Password</string>
+    <string name="btn_save_vahan_login">Save Vahan Login</string>
+    <string name="btn_clear_vahan_login">Clear Login</string>
+
+    <string name="section_gpsbull_login">GPSBull OTA Login (Encrypted)</string>
+    <string name="desc_gpsbull_login">Saved encrypted on this phone via Android Keystore AES-256-GCM. Used only if your GPSBull session expires.</string>
+    <string name="hint_gpsbull_user">GPSBull Username / ID</string>
+    <string name="hint_gpsbull_pass">GPSBull Password</string>
+    <string name="btn_save_gpsbull_login">Save Login</string>
+    <string name="btn_clear_gpsbull_login">Clear Login</string>
+
+    <string name="section_workflow_settings">Workflow &amp; Session Settings</string>
+    <string name="hint_ota_state">GPSBull OTA State (exact spelling: Gujrat)</string>
+    <string name="hint_poll_seconds">Status Poll Interval (seconds, default 5)</string>
+    <string name="switch_keep_alive">All-Day Vahan Keep-Alive (every 2.5 min, background)</string>
+    <string name="keep_alive_status_default">All-Day Keep-Alive: Waiting for Vahan login…</string>
+    <string name="btn_battery_unrestricted">Allow All-Day Background (Battery)</string>
+    <string name="desc_keep_alive_battery">Set battery to Unrestricted on Oppo/Realme/Xiaomi so Vahan stays logged in all day even when screen is off.</string>
+    <string name="btn_save_settings">Save Settings</string>
+    <string name="btn_clear_drafts">Clear Saved Drafts</string>
+
+    <string name="section_activity_log">Activity Log</string>
+    <string name="btn_clear_log">Clear Log</string>
+    <string name="audit_logs_empty">No entries yet.</string>
+
+    <!-- Dialogs -->
+    <string name="dialog_update_title">New Update Available</string>
+    <string name="dialog_update_versions_placeholder">Update ready to install</string>
+    <string name="dialog_update_source_default">A new version is ready to download and install.</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_update_now">Update Now</string>
+
+    <string name="dialog_files_summary">Error screenshots (Pictures/VLTD_Errors) &amp; Fitment Receipts (Downloads/VLTD_Receipts)</string>
+    <string name="dialog_files_empty">No screenshots or PDFs saved yet.</string>
+</resources>

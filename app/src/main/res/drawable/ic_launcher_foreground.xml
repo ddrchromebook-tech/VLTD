@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle anchor shadow under pin tip (comfortably inside [21..87] safe zone) -->
+    <path
+        android:fillColor="#38193300"
+        android:pathData="M46.5,82.4a7.5,1.6 0 1,0 15,0a7.5,1.6 0 1,0 -15,0z" />
+
+    <!-- Saffron-peach (#FDB37D) GPS signal waves radiating upper-right -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M63.91,28.39A22.6,22.6 0 0,1 75.24,40.97"
+        android:strokeColor="#FDB37D"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.3" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.67,26.82A25.8,25.8 0 0,1 77.19,37.39"
+        android:strokeColor="#FDB37D"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.1" />
+
+    <!-- Pure white GPS Location Pin silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36.78,57.86A19.5,19.5 0 1,1 71.22,57.86C66.29,67.13 58.0,75.4 54.0,81.2C50.0,75.4 41.71,67.13 36.78,57.86Z" />
+
+    <!-- Deep Vahan forest-green inner core disc -->
+    <path
+        android:fillColor="#3D700A"
+        android:pathData="M40.5,48.7a13.5,13.5 0 1,0 27,0a13.5,13.5 0 1,0 -27,0z" />
+
+    <!-- Crisp stylized front vehicle silhouette inside pin core -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M48.6,42.2L59.4,42.2C60.2,42.2 60.9,42.7 61.2,43.5L62.6,47.2C63.2,47.5 63.5,48.1 63.5,48.8L63.5,52.6C63.5,53.3 63.0,53.8 62.3,53.8L61.7,53.8L61.7,55.2C61.7,55.9 61.1,56.4 60.4,56.4L59.4,56.4C58.7,56.4 58.1,55.9 58.1,55.2L58.1,53.8L49.9,53.8L49.9,55.2C49.9,55.9 49.3,56.4 48.6,56.4L47.6,56.4C46.9,56.4 46.3,55.9 46.3,55.2L46.3,53.8L45.7,53.8C45.0,53.8 44.5,53.3 44.5,52.6L44.5,48.8C44.5,48.1 44.8,47.5 45.4,47.2L46.8,43.5C47.1,42.7 47.8,42.2 48.6,42.2Z" />
+
+    <!-- Vehicle windshield cutout -->
+    <path
+        android:fillColor="#4E8E10"
+        android:pathData="M48.9,43.9L59.1,43.9L60.3,47.3L47.7,47.3Z" />
+
+    <!-- Warm saffron-peach (#FDB37D) headlights -->
+    <path
+        android:fillColor="#FDB37D"
+        android:pathData="M46.6,50.4a1.45,1.45 0 1,0 2.9,0a1.45,1.45 0 1,0 -2.9,0z" />
+    <path
+        android:fillColor="#FDB37D"
+        android:pathData="M58.5,50.4a1.45,1.45 0 1,0 2.9,0a1.45,1.45 0 1,0 -2.9,0z" />
+
+    <!-- Center grille accent -->
+    <path
+        android:fillColor="#3D700A"
+        android:pathData="M51.5,49.7h5.0c0.4,0 0.7,0.3 0.7,0.7c0,0.4 -0.3,0.7 -0.7,0.7h-5.0c-0.4,0 -0.7,-0.3 -0.7,-0.7c0,-0.4 0.3,-0.7 0.7,-0.7z" />
+</vector>

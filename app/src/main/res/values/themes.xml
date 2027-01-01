@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VLTDAutomation" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">@color/vltd_primary</item>
+        <item name="colorOnPrimary">@color/vltd_on_primary</item>
+        <item name="colorPrimaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/vltd_toolbar</item>
+
+        <item name="colorSecondary">@color/vltd_primary_light</item>
+        <item name="colorOnSecondary">@color/vltd_on_primary</item>
+        <item name="colorSecondaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnSecondaryContainer">@color/vltd_toolbar</item>
+
+        <item name="colorTertiary">@color/vltd_primary</item>
+        <item name="colorOnTertiary">@color/vltd_on_primary</item>
+        <item name="colorTertiaryContainer">@color/vltd_primary_container</item>
+        <item name="colorOnTertiaryContainer">@color/vltd_toolbar</item>
+
+        <item name="colorSurface">@color/vltd_card</item>
+        <item name="colorOnSurface">@color/vltd_text</item>
+        <item name="colorSurfaceVariant">@color/vltd_browser_bar</item>
+        <item name="colorOnSurfaceVariant">@color/vltd_muted</item>
+        <item name="colorSurfaceContainerLowest">@color/vltd_card</item>
+        <item name="colorSurfaceContainerLow">@color/vltd_surface</item>
+        <item name="colorSurfaceContainer">@color/vltd_card</item>
+        <item name="colorSurfaceContainerHigh">@color/vltd_card</item>
+        <item name="colorSurfaceContainerHighest">@color/vltd_browser_bar</item>
+
+        <item name="colorOutline">@color/vltd_outline</item>
+        <item name="colorOutlineVariant">@color/vltd_outline_subtle</item>
+
+        <item name="colorError">@color/vltd_error</item>
+        <item name="colorOnError">@color/vltd_on_primary</item>
+        <item name="colorErrorContainer">@color/vltd_error_bg</item>
+        <item name="colorOnErrorContainer">@color/vltd_error</item>
+
+        <item name="android:colorBackground">@color/vltd_surface</item>
+        <item name="android:windowBackground">@color/vltd_surface</item>
+    </style>
+</resources>

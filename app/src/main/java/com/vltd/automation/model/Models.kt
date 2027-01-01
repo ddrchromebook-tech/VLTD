@@ -70,9 +70,9 @@ data class ActivationStatusResult(
     val healthPassed: Boolean get() = findAnyCheck("Health")?.passed == true
     val emrOnPassed: Boolean get() = findAnyCheck("Emergency ON", "EMR ON", "Panic ON")?.passed == true
     val emrOffPassed: Boolean get() = findAnyCheck("Emergency OFF", "EMR OFF", "Panic OFF")?.passed == true
-    val esimPassed: Boolean get() = findAnyCheck("E-SIM", "eSIM", "ESIM")?.passed == true
+    val esimPassed: Boolean get() = findAnyCheck("E-SIM", "E SIM", "ESIM")?.passed == true
     val actvSmsPassed: Boolean
-        get() = findAnyCheck("Activation Sms", "Activation SMS", "ACTV SMS", "SMS Response")?.passed == true
+        get() = findAnyCheck("Activation SMS", "ACTV SMS", "SMS Response")?.passed == true
 
     val passedCount: Int
         get() = listOf(

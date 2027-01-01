@@ -20,6 +20,11 @@
         <item name="colorOnSurface">@color/vltd_text</item>
         <item name="colorSurfaceVariant">@color/vltd_browser_bar</item>
         <item name="colorOnSurfaceVariant">@color/vltd_muted</item>
+        <item name="colorSurfaceContainerLowest">@color/vltd_card</item>
+        <item name="colorSurfaceContainerLow">@color/vltd_surface</item>
+        <item name="colorSurfaceContainer">@color/vltd_card</item>
+        <item name="colorSurfaceContainerHigh">@color/vltd_card</item>
+        <item name="colorSurfaceContainerHighest">@color/vltd_browser_bar</item>
 
         <item name="colorOutline">@color/vltd_outline</item>
         <item name="colorOutlineVariant">@color/vltd_outline_subtle</item>
@@ -30,5 +35,6 @@
         <item name="colorOnErrorContainer">@color/vltd_error</item>
 
         <item name="android:colorBackground">@color/vltd_surface</item>
+        <item name="android:windowBackground">@color/vltd_surface</item>
     </style>
 </resources>

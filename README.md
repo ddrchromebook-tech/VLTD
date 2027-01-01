@@ -2,7 +2,7 @@
 
 Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan VLTD Maker** and **GPSBull OTA** workflows with a **CGM-matched Slate (`#161E27`) & Warm Bronze (`#8A6834`) theme**, CGM typography/font sizing, crisp adaptive + monochrome + full-density (`mdpi`–`xxxhdpi`) launcher icons, edge-to-edge Android 15 layout support, 3-tab Bottom Navigation (`Automate` / `Browser` / `Settings`), Doze-resilient **All-Day Background Vahan Keep-Alive**, live Activity Log, and hardened GitHub updates.
 
-## Features (`v1.3.3`)
+## Features (`v1.3.4`)
 
 1. **CGM Theme, Font Sizing & 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
    - **Automate:** Mode toggle (`Add VLTD` | `Activation` | `Receipt`), live **Portal Sessions** card with all-day keep-alive status, clean 12dp CGM Material Cards, monospace parsed preview, substring-searchable State & Gujarat RTO dropdowns, and always-visible live status strip.
@@ -26,7 +26,7 @@ Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment
 
 5. **Security & Hardening:**
    - **Strict WebView Isolation:** `allowFileAccess=false`, `allowContentAccess=false`, no third-party cookies, strict HTTPS origin allowlists (`*.parivahan.gov.in` and `iotportal.gpsbull.com:8443` / `bullaws.gpsbull.com:63443`), and `@JavascriptInterface` bound exclusively to Vahan with per-call origin verification.
-   - **Encrypted Secrets & Backup Rules:** GPSBull credentials, optional GitHub token, and PII drafts are stored in `EncryptedSharedPreferences` (never written to plaintext disk fallback), excluded from cloud/D2D backup (`data_extraction_rules.xml` & `backup_rules.xml`), and masked in logs.
+   - **Encrypted Secrets & Backup Rules:** Vahan & GPSBull credentials, optional GitHub token, and sensitive vehicle/PII drafts are encrypted via a direct Android Keystore AES-256-GCM vault with AAD binding (with one-time migration from legacy `EncryptedSharedPreferences`, never written to plaintext disk fallback), excluded from cloud/D2D backup (`data_extraction_rules.xml` & `backup_rules.xml`), and masked in logs.
    - **Hardened Networking & FileProvider:** Production `network_security_config.xml` trusts system CAs only (user CAs restricted to `<debug-overrides>`); `file_paths.xml` is scoped strictly to `vltd_errors/`, `vltd_receipts/`, and `updates/`.
    - **Fail-Closed In-App Updater:** Repo-scoped GitHub HTTPS host allowlist, no `Authorization` header forwarded to CDN redirects, 80 MB cap, ZIP + `AndroidManifest.xml` validation, anti-downgrade versionCode check, and fail-closed SHA-256 signing-certificate verification.
 
@@ -39,7 +39,7 @@ Uses the bundled Gradle 8.13 wrapper (`JDK 17`, Android SDK `35`):
 - **Release Signing (Optional):** Provide `VLTD_KEYSTORE_PATH`, `VLTD_KEYSTORE_PASS`, `VLTD_KEY_ALIAS`, and `VLTD_KEY_PASS` via environment variables or a local (gitignored) `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Release builds enable R8 minification, resource shrinking, and v2+v3 APK signing.
 
 ## Latest Release
-- **APK:** [VLTD-Automation-v1.3.3.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
+- **APK:** [VLTD-Automation-v1.3.4.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (attached to GitHub Releases).
 
 ## Publishing a New Update
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and build with the **same signing keystore** (`assembleRelease` with release keystore configured, or `assembleDebug` only for internal testing).

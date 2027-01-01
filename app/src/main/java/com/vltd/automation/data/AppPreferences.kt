@@ -1,16 +1,18 @@
 package com.vltd.automation.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.security.UrlValidator
 import java.security.KeyStore
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -19,10 +21,10 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Process-safe persistent preferences & encrypted credential vault.
  *
- * Uses direct Android Keystore AES-256-GCM encryption stored in synchronized `.commit()`
- * SharedPreferences (`vltd_vault_prefs`) — matching CGM's proven persistence model so saved
- * Vahan / GPSBull / GitHub credentials survive background services, restarts, and APK updates
- * without Tink keyset races or destructive resets on transient Keystore hiccups.
+ * Uses direct Android Keystore AES-256-GCM encryption (with key-name AAD binding in v2 format
+ * and backward-compatible v1 decoding) stored in synchronized `.commit()` SharedPreferences
+ * (`vltd_vault_prefs`) — so saved Vahan / GPSBull / GitHub credentials and PII drafts survive
+ * background services, restarts, and APK updates without Tink keyset races or destructive resets.
  */
 class AppPreferences(context: Context) {
 
@@ -38,14 +40,20 @@ class AppPreferences(context: Context) {
 
     init {
         synchronized(vaultLock) {
-            // Clean up any ancient legacy plaintext fallback file from v1.0
-            runCatching { appContext.deleteSharedPreferences(LEGACY_FALLBACK_PREFS_NAME) }
+            if (!legacyFallbackCleaned) {
+                // Clean up any ancient legacy plaintext fallback file from v1.0
+                runCatching { appContext.deleteSharedPreferences(LEGACY_FALLBACK_PREFS_NAME) }
+                legacyFallbackCleaned = true
+            }
 
             isSecureStorageAvailable = verifyKeystoreReady()
-            if (!migratedFromLegacyEncryptedPrefs) {
-                migrateFromLegacyEncryptedPrefsIfNeeded()
-                migrateLegacyPlaintextPiiDrafts()
-                migratedFromLegacyEncryptedPrefs = true
+            if (isSecureStorageAvailable && !migratedFromLegacyEncryptedPrefs) {
+                val tinkDone = migrateFromLegacyEncryptedPrefsIfNeeded()
+                val plainDone = migrateLegacyPlaintextPiiDrafts()
+                val uiDraftDone = migrateLegacyUiDrafts()
+                if (tinkDone && plainDone && uiDraftDone) {
+                    migratedFromLegacyEncryptedPrefs = true
+                }
             }
         }
     }
@@ -53,11 +61,25 @@ class AppPreferences(context: Context) {
     // Encrypted Vahan Portal credentials (persist permanently across restarts & APK updates)
     var vahanUsername: String
         get() = readEncryptedSecret(KEY_VAHAN_USER).trim()
-        set(value) = saveEncryptedSecret(KEY_VAHAN_USER, value.trim())
+        set(value) {
+            saveEncryptedSecret(KEY_VAHAN_USER, value.trim())
+        }
 
     var vahanPassword: String
         get() = readEncryptedSecret(KEY_VAHAN_PASS)
-        set(value) = saveEncryptedSecret(KEY_VAHAN_PASS, value)
+        set(value) {
+            saveEncryptedSecret(KEY_VAHAN_PASS, value)
+        }
+
+    fun saveVahanLogin(username: String, password: String?): Boolean = synchronized(vaultLock) {
+        val userOk = saveEncryptedSecret(KEY_VAHAN_USER, username.trim())
+        val passOk = if (!password.isNullOrEmpty()) {
+            saveEncryptedSecret(KEY_VAHAN_PASS, password)
+        } else {
+            true
+        }
+        userOk && passOk
+    }
 
     fun hasVahanLogin(): Boolean =
         vahanUsername.isNotBlank() && vahanPassword.isNotBlank()
@@ -65,21 +87,41 @@ class AppPreferences(context: Context) {
     fun clearVahanLogin() {
         saveEncryptedSecret(KEY_VAHAN_USER, "")
         saveEncryptedSecret(KEY_VAHAN_PASS, "")
+        clearLegacyEncryptedKeys(listOf(KEY_VAHAN_USER, KEY_VAHAN_PASS))
     }
 
     // Encrypted GPSBull OTA credentials (persist permanently across restarts & APK updates)
     var gpsBullUsername: String
         get() = readEncryptedSecret(KEY_GPSBULL_USER).trim()
-        set(value) = saveEncryptedSecret(KEY_GPSBULL_USER, value.trim())
+        set(value) {
+            saveEncryptedSecret(KEY_GPSBULL_USER, value.trim())
+        }
 
     var gpsBullPassword: String
         get() = readEncryptedSecret(KEY_GPSBULL_PASS)
-        set(value) = saveEncryptedSecret(KEY_GPSBULL_PASS, value)
+        set(value) {
+            saveEncryptedSecret(KEY_GPSBULL_PASS, value)
+        }
+
+    fun saveGpsBullLogin(username: String, password: String?): Boolean = synchronized(vaultLock) {
+        val userOk = saveEncryptedSecret(KEY_GPSBULL_USER, username.trim())
+        val passOk = if (!password.isNullOrEmpty()) {
+            saveEncryptedSecret(KEY_GPSBULL_PASS, password)
+        } else {
+            true
+        }
+        userOk && passOk
+    }
 
     // Optional read-only GitHub token for private-repo update checks
     var githubUpdateToken: String
         get() = readEncryptedSecret(KEY_GITHUB_TOKEN).trim()
-        set(value) = saveEncryptedSecret(KEY_GITHUB_TOKEN, value.trim())
+        set(value) {
+            saveEncryptedSecret(KEY_GITHUB_TOKEN, value.trim())
+        }
+
+    fun saveGithubToken(token: String): Boolean =
+        saveEncryptedSecret(KEY_GITHUB_TOKEN, token.trim())
 
     fun hasGpsBullLogin(): Boolean =
         gpsBullUsername.isNotBlank() && gpsBullPassword.isNotBlank()
@@ -89,18 +131,20 @@ class AppPreferences(context: Context) {
     fun clearGpsBullLogin() {
         saveEncryptedSecret(KEY_GPSBULL_USER, "")
         saveEncryptedSecret(KEY_GPSBULL_PASS, "")
+        clearLegacyEncryptedKeys(listOf(KEY_GPSBULL_USER, KEY_GPSBULL_PASS))
     }
 
     fun clearGithubToken() {
         saveEncryptedSecret(KEY_GITHUB_TOKEN, "")
+        clearLegacyEncryptedKeys(listOf(KEY_GITHUB_TOKEN))
     }
 
+    @SuppressLint("ApplySharedPref")
     fun clearAllDrafts() {
-        saveEncryptedSecret(KEY_DRAFT_RAW_DETAILS, "")
-        saveEncryptedSecret(KEY_DRAFT_CUST_NAME, "")
-        saveEncryptedSecret(KEY_DRAFT_CUST_MOBILE, "")
-        saveEncryptedSecret(KEY_DRAFT_ACTV_CODE, "")
         synchronized(vaultLock) {
+            ENCRYPTED_DRAFT_KEYS.forEach { key ->
+                saveEncryptedSecret(key, "")
+            }
             prefs.edit()
                 .remove(KEY_DRAFT_RAW_DETAILS)
                 .remove(KEY_DRAFT_CUST_NAME)
@@ -114,9 +158,12 @@ class AppPreferences(context: Context) {
                 .remove(KEY_DRAFT_STATE)
                 .remove(KEY_DRAFT_RTO)
                 .remove(KEY_DRAFT_ACT_VEH)
+                .remove(KEY_DRAFT_RECEIPT_VEH)
                 .remove(KEY_DRAFT_IMEI)
                 .remove(KEY_DRAFT_PDF_PATH)
                 .commit()
+            clearLegacyEncryptedKeys(ENCRYPTED_DRAFT_KEYS)
+            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
         }
     }
 
@@ -124,7 +171,7 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("auto_check_updates", true)
         set(value) = prefs.edit().putBoolean("auto_check_updates", value).apply()
 
-    // App Behavior Settings
+    // App Behavior Settings (keep_alive_enabled stays in plain vltd_app_prefs for FGS startup safety)
     var otaState: String
         get() = prefs.getString("ota_state", VahanConstants.DEFAULT_GPSBULL_OTA_STATE)
             ?.ifBlank { VahanConstants.DEFAULT_GPSBULL_OTA_STATE }
@@ -145,14 +192,18 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("auto_collapse_panel", true)
         set(value) = prefs.edit().putBoolean("auto_collapse_panel", value).apply()
 
-    // Sensitive PII drafts stored encrypted in Android Keystore AES-256-GCM vault
+    // Sensitive PII & vehicle/device drafts stored encrypted in Android Keystore AES-256-GCM vault
     var lastRawDetails: String
         get() = readEncryptedSecret(KEY_DRAFT_RAW_DETAILS)
-        set(value) = saveEncryptedSecret(KEY_DRAFT_RAW_DETAILS, value)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_RAW_DETAILS, value)
+        }
 
     var lastVahanSerial: String
-        get() = prefs.getString(KEY_DRAFT_VAHAN_SERIAL, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_VAHAN_SERIAL, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_VAHAN_SERIAL)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_VAHAN_SERIAL, value)
+        }
 
     var lastRegType: RegistrationType
         get() = if (prefs.getString(KEY_DRAFT_REG_TYPE, "R") == "C") {
@@ -163,16 +214,22 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_DRAFT_REG_TYPE, value.vahanCode).apply()
 
     var lastOldRegNo: String
-        get() = prefs.getString(KEY_DRAFT_OLD_REG, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_OLD_REG, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_OLD_REG)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_OLD_REG, value)
+        }
 
     var lastChassisNo: String
-        get() = prefs.getString(KEY_DRAFT_CHASSIS, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_CHASSIS, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_CHASSIS)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_CHASSIS, value)
+        }
 
     var lastEngineLast5: String
-        get() = prefs.getString(KEY_DRAFT_ENGINE5, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_ENGINE5, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_ENGINE5)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_ENGINE5, value)
+        }
 
     var lastStateCode: String
         get() = prefs.getString(KEY_DRAFT_STATE, VahanConstants.DEFAULT_VAHAN_STATE_CODE)
@@ -184,24 +241,40 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_DRAFT_RTO, value).apply()
 
     var lastActVehicleNo: String
-        get() = prefs.getString(KEY_DRAFT_ACT_VEH, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_ACT_VEH, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_ACT_VEH)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_ACT_VEH, value)
+        }
+
+    var lastReceiptVehicleNo: String
+        get() = readEncryptedSecret(KEY_DRAFT_RECEIPT_VEH)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_RECEIPT_VEH, value)
+        }
 
     var lastImei: String
-        get() = prefs.getString(KEY_DRAFT_IMEI, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRAFT_IMEI, value).apply()
+        get() = readEncryptedSecret(KEY_DRAFT_IMEI)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_IMEI, value)
+        }
 
     var lastActvCode: String
         get() = readEncryptedSecret(KEY_DRAFT_ACTV_CODE)
-        set(value) = saveEncryptedSecret(KEY_DRAFT_ACTV_CODE, value)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_ACTV_CODE, value)
+        }
 
     var lastCustomerName: String
         get() = readEncryptedSecret(KEY_DRAFT_CUST_NAME)
-        set(value) = saveEncryptedSecret(KEY_DRAFT_CUST_NAME, value)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_CUST_NAME, value)
+        }
 
     var lastCustomerMobile: String
         get() = readEncryptedSecret(KEY_DRAFT_CUST_MOBILE)
-        set(value) = saveEncryptedSecret(KEY_DRAFT_CUST_MOBILE, value)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_CUST_MOBILE, value)
+        }
 
     var lastPdfPath: String
         get() = prefs.getString(KEY_DRAFT_PDF_PATH, "") ?: ""
@@ -229,45 +302,106 @@ class AppPreferences(context: Context) {
 
     // ==================== DIRECT ANDROID KEYSTORE AES-256-GCM VAULT ====================
 
+    private sealed class DecryptResult {
+        data class Success(val plaintext: String) : DecryptResult()
+        data object PermanentFailure : DecryptResult()
+        data object TransientFailure : DecryptResult()
+    }
+
+    private fun isMainThread(): Boolean = runCatching {
+        Looper.myLooper() == Looper.getMainLooper()
+    }.getOrDefault(false)
+
     private fun readEncryptedSecret(key: String): String = synchronized(vaultLock) {
         secretMemoryCache[key]?.let { return@synchronized it }
+        if (permanentlyUnreadableKeys.contains(key)) {
+            return@synchronized ""
+        }
         val blob = vaultPrefs.getString(key, null)
         if (blob.isNullOrBlank()) {
             secretMemoryCache[key] = ""
             return@synchronized ""
         }
-        // Retry once on transient Keystore hiccup — NEVER delete stored blob or Keystore key!
-        val decrypted = decryptFromStorage(blob) ?: run {
-            runCatching { Thread.sleep(40L) }
-            decryptFromStorage(blob)
+
+        // Retry once ONLY on transient Keystore IPC hiccups off the Main thread;
+        // NEVER sleep on the Main looper and NEVER retry permanent AEADBadTagException failures.
+        var result = decryptFromStorage(key, blob)
+        if (result is DecryptResult.TransientFailure && !isMainThread()) {
+            runCatching { Thread.sleep(25L) }
+            result = decryptFromStorage(key, blob)
         }
-        if (decrypted != null) {
-            secretMemoryCache[key] = decrypted
-            return@synchronized decrypted
+        when (result) {
+            is DecryptResult.Success -> {
+                secretMemoryCache[key] = result.plaintext
+                result.plaintext
+            }
+            DecryptResult.PermanentFailure -> {
+                // Cache unreadable sentinel until next write — never delete stored blob or Keystore key
+                permanentlyUnreadableKeys.add(key)
+                ""
+            }
+            DecryptResult.TransientFailure -> {
+                // Do NOT cache empty string on transient Keystore failure so later reads recover cleanly
+                ""
+            }
         }
-        // Do NOT cache empty string on transient Keystore failure so later reads recover cleanly
-        ""
     }
 
-    private fun saveEncryptedSecret(key: String, value: String) = synchronized(vaultLock) {
+    @SuppressLint("ApplySharedPref")
+    private fun saveEncryptedSecret(key: String, value: String): Boolean = synchronized(vaultLock) {
         if (value.isEmpty()) {
-            secretMemoryCache[key] = ""
-            vaultPrefs.edit().remove(key).commit()
-            return@synchronized
+            if (secretMemoryCache[key] == "" && !dirtyInMemoryKeys.contains(key) && !vaultPrefs.contains(key)) {
+                permanentlyUnreadableKeys.remove(key)
+                return@synchronized true
+            }
+            val committed = vaultPrefs.edit().remove(key).commit()
+            if (committed) {
+                secretMemoryCache[key] = ""
+                dirtyInMemoryKeys.remove(key)
+                permanentlyUnreadableKeys.remove(key)
+            }
+            return@synchronized committed
         }
-        val encrypted = encryptForStorage(value) ?: run {
-            runCatching { Thread.sleep(40L) }
-            encryptForStorage(value)
+
+        if (secretMemoryCache[key] == value &&
+            !dirtyInMemoryKeys.contains(key) &&
+            !vaultPrefs.getString(key, null).isNullOrBlank() &&
+            !permanentlyUnreadableKeys.contains(key)
+        ) {
+            return@synchronized true
         }
-        secretMemoryCache[key] = value
-        if (encrypted != null) {
-            vaultPrefs.edit().putString(key, encrypted).commit()
+
+        val encrypted = encryptForStorage(key, value) ?: if (!isMainThread()) {
+            runCatching { Thread.sleep(25L) }
+            encryptForStorage(key, value)
+        } else {
+            null
         }
-        // Never persist plaintext to disk if Keystore is unavailable on a broken device
+
+        if (encrypted == null) {
+            // Keep value in session memory when Keystore is unavailable (never write plaintext to disk),
+            // mark dirty so a later retry will persist once Keystore recovers, and return false.
+            secretMemoryCache[key] = value
+            dirtyInMemoryKeys.add(key)
+            return@synchronized false
+        }
+
+        val committed = vaultPrefs.edit().putString(key, encrypted).commit()
+        if (committed) {
+            secretMemoryCache[key] = value
+            dirtyInMemoryKeys.remove(key)
+            permanentlyUnreadableKeys.remove(key)
+        } else {
+            secretMemoryCache[key] = value
+            dirtyInMemoryKeys.add(key)
+        }
+        committed
     }
 
     private fun verifyKeystoreReady(): Boolean = runCatching {
-        getOrCreateVaultKey()
+        val key = getOrCreateVaultKey()
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         true
     }.getOrDefault(false)
 
@@ -289,33 +423,73 @@ class AppPreferences(context: Context) {
         return generator.generateKey()
     }
 
-    private fun encryptForStorage(plain: String): String? = runCatching {
+    private fun encryptForStorage(key: String, plain: String): String? = runCatching {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateVaultKey())
+        cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
         val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        "$ivB64:$ctB64"
+        "$BLOB_V2_PREFIX$ivB64:$ctB64"
     }.getOrNull()
 
-    private fun decryptFromStorage(blob: String): String? = runCatching {
-        val sep = blob.indexOf(':')
-        if (sep <= 0 || sep >= blob.lastIndex) return@runCatching null
-        val iv = Base64.decode(blob.substring(0, sep), Base64.NO_WRAP)
-        val ct = Base64.decode(blob.substring(sep + 1), Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultKey(), GCMParameterSpec(128, iv))
-        String(cipher.doFinal(ct), Charsets.UTF_8)
-    }.getOrNull()
+    private fun decryptFromStorage(key: String, blob: String): DecryptResult {
+        val isV2 = blob.startsWith(BLOB_V2_PREFIX)
+        val payload = if (isV2) blob.substring(BLOB_V2_PREFIX.length) else blob
+        val sep = payload.indexOf(':')
+        if (sep <= 0 || sep >= payload.lastIndex) return DecryptResult.PermanentFailure
+
+        val iv: ByteArray
+        val ct: ByteArray
+        try {
+            iv = Base64.decode(payload.substring(0, sep), Base64.NO_WRAP)
+            ct = Base64.decode(payload.substring(sep + 1), Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return DecryptResult.PermanentFailure
+        }
+        if (iv.isEmpty() || ct.size < 16) return DecryptResult.PermanentFailure
+
+        return try {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateVaultKey(), GCMParameterSpec(128, iv))
+            if (isV2) {
+                cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
+            }
+            DecryptResult.Success(String(cipher.doFinal(ct), Charsets.UTF_8))
+        } catch (_: AEADBadTagException) {
+            DecryptResult.PermanentFailure
+        } catch (_: BadPaddingException) {
+            DecryptResult.PermanentFailure
+        } catch (_: IllegalArgumentException) {
+            DecryptResult.PermanentFailure
+        } catch (_: Exception) {
+            DecryptResult.TransientFailure
+        }
+    }
 
     /**
-     * One-time read-only migration from legacy EncryptedSharedPreferences (`vltd_secure_prefs`)
+     * One-time migration from legacy EncryptedSharedPreferences (`vltd_secure_prefs`)
      * into `vltd_vault_prefs` so existing users keep their saved credentials on upgrade.
-     * Never deletes `vltd_secure_prefs` on failure.
+     * Commits migration marker & deletes `vltd_secure_prefs` ONLY after ALL non-empty legacy
+     * entries have been encrypted and committed to `vltd_vault_prefs`.
      */
-    private fun migrateFromLegacyEncryptedPrefsIfNeeded() {
-        if (vaultPrefs.getBoolean(KEY_MIGRATED_FROM_TINK, false)) return
+    @Suppress("DEPRECATION")
+    @SuppressLint("ApplySharedPref")
+    private fun migrateFromLegacyEncryptedPrefsIfNeeded(): Boolean {
+        if (vaultPrefs.getBoolean(KEY_MIGRATED_FROM_TINK, false)) return true
+
+        val rawLegacyEmpty = runCatching {
+            appContext.getSharedPreferences(LEGACY_SECURE_PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty()
+        }.getOrDefault(false)
+        if (rawLegacyEmpty) {
+            val marked = vaultPrefs.edit().putBoolean(KEY_MIGRATED_FROM_TINK, true).commit()
+            if (marked) {
+                runCatching { appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME) }
+            }
+            return marked
+        }
+
         val legacyKeys = listOf(
             KEY_VAHAN_USER,
             KEY_VAHAN_PASS,
@@ -327,70 +501,160 @@ class AppPreferences(context: Context) {
             KEY_DRAFT_CUST_MOBILE,
             KEY_DRAFT_ACTV_CODE
         )
-        val migratedOk = runCatching {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+        val allPersisted = runCatching {
+            val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
+                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
                 .build()
-            val legacy = EncryptedSharedPreferences.create(
+            val legacy = androidx.security.crypto.EncryptedSharedPreferences.create(
                 appContext,
                 LEGACY_SECURE_PREFS_NAME,
                 masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
+            var ok = true
             for (k in legacyKeys) {
                 if (vaultPrefs.getString(k, null).isNullOrBlank()) {
                     val v = legacy.getString(k, "").orEmpty()
-                    if (v.isNotEmpty()) {
-                        saveEncryptedSecret(k, v)
+                    if (v.isNotEmpty() && !saveEncryptedSecret(k, v)) {
+                        ok = false
                     }
                 }
             }
-            true
+            ok
         }.getOrDefault(false)
 
-        if (migratedOk) {
-            vaultPrefs.edit().putBoolean(KEY_MIGRATED_FROM_TINK, true).commit()
+        if (allPersisted) {
+            val marked = vaultPrefs.edit().putBoolean(KEY_MIGRATED_FROM_TINK, true).commit()
+            if (marked) {
+                runCatching { appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME) }
+            }
+            return marked
+        }
+        return false
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("ApplySharedPref")
+    private fun clearLegacyEncryptedKeys(keys: List<String>) = synchronized(vaultLock) {
+        val rawEmpty = runCatching {
+            appContext.getSharedPreferences(LEGACY_SECURE_PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty()
+        }.getOrDefault(true)
+        if (rawEmpty) return@synchronized
+
+        runCatching {
+            val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
+                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            val legacy = androidx.security.crypto.EncryptedSharedPreferences.create(
+                appContext,
+                LEGACY_SECURE_PREFS_NAME,
+                masterKey,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+            val editor = legacy.edit()
+            var removedAny = false
+            for (k in keys) {
+                if (legacy.contains(k)) {
+                    editor.remove(k)
+                    removedAny = true
+                }
+            }
+            if (removedAny) {
+                editor.commit()
+            }
+            if (legacy.all.isEmpty()) {
+                appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME)
+            }
         }
     }
 
-    private fun migrateLegacyPlaintextPiiDrafts() {
-        val piiKeys = listOf(
-            KEY_DRAFT_RAW_DETAILS,
-            KEY_DRAFT_CUST_NAME,
-            KEY_DRAFT_CUST_MOBILE,
-            KEY_DRAFT_ACTV_CODE
-        )
-        var anyFound = false
+    @SuppressLint("ApplySharedPref")
+    private fun migrateLegacyPlaintextPiiDrafts(): Boolean {
+        var allMigrated = true
+        var anyRemoved = false
         val plainEditor = prefs.edit()
-        for (key in piiKeys) {
+        for (key in ENCRYPTED_DRAFT_KEYS) {
             if (prefs.contains(key)) {
-                anyFound = true
                 val legacyVal = prefs.getString(key, "").orEmpty()
-                if (legacyVal.isNotEmpty() && readEncryptedSecret(key).isEmpty()) {
-                    saveEncryptedSecret(key, legacyVal)
+                when {
+                    legacyVal.isEmpty() -> {
+                        plainEditor.remove(key)
+                        anyRemoved = true
+                    }
+                    !vaultPrefs.getString(key, null).isNullOrBlank() -> {
+                        plainEditor.remove(key)
+                        anyRemoved = true
+                    }
+                    saveEncryptedSecret(key, legacyVal) -> {
+                        plainEditor.remove(key)
+                        anyRemoved = true
+                    }
+                    else -> {
+                        // Preserve plaintext draft until Keystore encryption succeeds
+                        allMigrated = false
+                    }
                 }
-                plainEditor.remove(key)
             }
         }
-        if (anyFound) {
+        if (anyRemoved) {
             plainEditor.commit()
         }
+        return allMigrated
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun migrateLegacyUiDrafts(): Boolean {
+        val uiPrefs = runCatching {
+            appContext.getSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return true
+
+        if (uiPrefs.all.isEmpty()) {
+            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
+            return true
+        }
+
+        if (!uiPrefs.contains(KEY_DRAFT_RECEIPT_VEH)) {
+            return true
+        }
+
+        val legacyVal = uiPrefs.getString(KEY_DRAFT_RECEIPT_VEH, "").orEmpty()
+        val migrated = when {
+            legacyVal.isEmpty() -> true
+            !vaultPrefs.getString(KEY_DRAFT_RECEIPT_VEH, null).isNullOrBlank() -> true
+            else -> saveEncryptedSecret(KEY_DRAFT_RECEIPT_VEH, legacyVal)
+        }
+        if (!migrated) {
+            // Preserve legacy draft until Keystore encryption succeeds
+            return false
+        }
+        val removed = uiPrefs.edit().remove(KEY_DRAFT_RECEIPT_VEH).commit()
+        if (removed && uiPrefs.all.isEmpty()) {
+            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
+        }
+        return removed
     }
 
     companion object {
         private val vaultLock = Any()
         private val secretMemoryCache = ConcurrentHashMap<String, String>()
+        private val dirtyInMemoryKeys = ConcurrentHashMap.newKeySet<String>()
+        private val permanentlyUnreadableKeys = ConcurrentHashMap.newKeySet<String>()
         @Volatile
         private var migratedFromLegacyEncryptedPrefs: Boolean = false
+        @Volatile
+        private var legacyFallbackCleaned: Boolean = false
 
         private const val PLAIN_PREFS_NAME = "vltd_app_prefs"
         private const val VAULT_PREFS_NAME = "vltd_vault_prefs"
         private const val LEGACY_SECURE_PREFS_NAME = "vltd_secure_prefs"
         private const val LEGACY_FALLBACK_PREFS_NAME = "vltd_secure_fallback"
+        private const val LEGACY_UI_DRAFT_PREFS_NAME = "vltd_ui_drafts"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val VAULT_KEY_ALIAS = "vltd_aes_gcm_vault_key_v1"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val BLOB_V2_PREFIX = "v2:"
         private const val KEY_MIGRATED_FROM_TINK = "_migrated_from_tink_v1"
 
         private const val KEY_VAHAN_USER = "vahan_user"
@@ -408,11 +672,26 @@ class AppPreferences(context: Context) {
         private const val KEY_DRAFT_STATE = "draft_state"
         private const val KEY_DRAFT_RTO = "draft_rto"
         private const val KEY_DRAFT_ACT_VEH = "draft_act_veh"
+        private const val KEY_DRAFT_RECEIPT_VEH = "draft_receipt_veh"
         private const val KEY_DRAFT_IMEI = "draft_imei"
         private const val KEY_DRAFT_ACTV_CODE = "draft_actv_code"
         private const val KEY_DRAFT_CUST_NAME = "draft_cust_name"
         private const val KEY_DRAFT_CUST_MOBILE = "draft_cust_mobile"
         private const val KEY_DRAFT_PDF_PATH = "draft_pdf_path"
         private const val KEY_AUDIT_LOGS = "audit_logs"
+
+        private val ENCRYPTED_DRAFT_KEYS = listOf(
+            KEY_DRAFT_RAW_DETAILS,
+            KEY_DRAFT_CUST_NAME,
+            KEY_DRAFT_CUST_MOBILE,
+            KEY_DRAFT_ACTV_CODE,
+            KEY_DRAFT_IMEI,
+            KEY_DRAFT_VAHAN_SERIAL,
+            KEY_DRAFT_OLD_REG,
+            KEY_DRAFT_CHASSIS,
+            KEY_DRAFT_ENGINE5,
+            KEY_DRAFT_ACT_VEH,
+            KEY_DRAFT_RECEIPT_VEH
+        )
     }
 }

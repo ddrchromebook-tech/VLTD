@@ -8,9 +8,10 @@ object WhatsAppDetailsParser {
     private val INVISIBLE_CHARS_REGEX = Regex("[\u200B-\u200F\u202A-\u202E\uFEFF]")
     private val NBSP_REGEX = Regex("\u00A0")
 
-    // Matches: "Vahan: GPSB4GA...", "Vahan No.: GPSB4GA...", "*Vahan:* GPSB4GA...", "*Vahan* : *GPSB4GA...*"
+    // Matches: "Vahan: GPSB4GA...", "Vahan No.: GPSB4GA...", "Vahan Serial No: GPSB4GA...", "*Vahan:* GPSB4GA..."
+    // Requires at least one digit in the captured serial token so prose headers like "Vahan - Registration" are skipped.
     private val VAHAN_LABEL_REGEX = Regex(
-        pattern = """(?i)[*_~`]?\bVahan(?:[ \t]+(?:No\.?|Number|Serial|Sr\.?[ \t]*No\.?|ID))?[ \t*_~`]*[:=\-][ \t*_~`]*([A-Za-z0-9][A-Za-z0-9\-_]{5,29})"""
+        pattern = """(?i)[*_~`]?\bVahan(?:[ \t]+(?:No\.?|Number|Serial(?:[ \t]+(?:No\.?|Number))?|Sr\.?[ \t]*No\.?|ID))?[ \t*_~`]*[:=\-][ \t*_~`]*((?=[A-Za-z0-9\-_]*\d)[A-Za-z0-9][A-Za-z0-9\-_]{5,29})"""
     )
 
     // Fallback: standalone GPSBULL Vahan serial pattern (e.g. GPSB4GA122670567997)
@@ -32,25 +33,27 @@ object WhatsAppDetailsParser {
     )
 
     private val DEVICE_TYPE_REGEX = Regex(
-        pattern = """(?i)[*_~`]?\bDevice[ \t]+Type[ \t*_~`]*[:=\-][ \t*_~`]*([^\r\n*_~`]+?)[ \t*_~`]*(?:\r?\n|$)"""
+        pattern = """(?i)[*_~`]?\bDevice[ \t]+Type[ \t*_~`]*[:=\-][ \t*_~`]*([^\r\n]+)"""
     )
 
-    // Matches ACTV,548422,9002481874/... from Vahan Activation SMS Response row
+    // Matches ACTV,548422,9002481874/... (including underscore-delimited suffixes) from Vahan Activation SMS Response row
     private val ACTV_CODE_PRIMARY_REGEX = Regex(
-        pattern = """(?i)\bACTV[ \t]*,[ \t]*(\d{6})\b"""
+        pattern = """(?i)\bACTV[ \t]*,[ \t]*(?<!\d)(\d{6})(?!\d)"""
     )
 
     private val ACTV_CODE_FALLBACK_REGEX = Regex(
-        pattern = """(?i)\bACTV[^\d]{0,6}(\d{6})\b"""
+        pattern = """(?i)\bACTV(?:[ \t]+(?:code|pin|otp))?[^\d]{0,6}(?<!\d)(\d{6})(?!\d)"""
     )
 
     private val ACTV_CODE_LABEL_FALLBACK_REGEX = Regex(
-        pattern = """(?i)\bactivation[ \t]+(?:code|pin|otp)[ \t]*[:=\-]?[ \t]*(\d{6})\b"""
+        pattern = """(?i)\bactivation[ \t]+(?:code|pin|otp)[ \t]*[:=\-]?[ \t]*(?<!\d)(\d{6})(?!\d)"""
     )
 
     private val BARE_SINGLE_TOKEN_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9\\-_]{5,29}$")
     private val BARE_IMEI_REGEX = Regex("^[0-9]{15}$")
     private val BARE_ICCID_REGEX = Regex("^89[0-9]{16,20}[A-Fa-f]?$")
+
+    internal const val MAX_FILENAME_TOKEN_LEN = 48
 
     private fun normalize(raw: String): String =
         raw.replace(INVISIBLE_CHARS_REGEX, "")
@@ -64,26 +67,33 @@ object WhatsAppDetailsParser {
         val isSingleLine = !text.contains('\n') && !text.contains('\r')
         val compactSingleLine = if (isSingleLine) text.replace(Regex("\\s+"), "") else ""
 
-        val isBareImei = BARE_IMEI_REGEX.matches(text)
-        val isBareIccid = BARE_ICCID_REGEX.matches(text)
+        val isBareImei = isSingleLine && BARE_IMEI_REGEX.matches(compactSingleLine)
+        val isBareIccid = isSingleLine && BARE_ICCID_REGEX.matches(compactSingleLine)
         val isBareAlphaSerial = isSingleLine &&
             BARE_SINGLE_TOKEN_REGEX.matches(compactSingleLine) &&
             compactSingleLine.any { it in 'A'..'Z' || it in 'a'..'z' } &&
-            !BARE_ICCID_REGEX.matches(compactSingleLine) &&
-            !BARE_IMEI_REGEX.matches(compactSingleLine)
+            compactSingleLine.any { it in '0'..'9' } &&
+            !isBareIccid &&
+            !isBareImei
 
         val vahan = VAHAN_LABEL_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
             ?: GPSBULL_SERIAL_FALLBACK_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
             ?: if (isBareAlphaSerial) compactSingleLine.uppercase() else ""
 
         val imei = IMEI_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
-            ?: if (isBareImei) text else ""
+            ?: if (isBareImei) compactSingleLine else ""
 
         val iccid = ICCID_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
-            ?: if (isBareIccid) text.uppercase() else ""
+            ?: if (isBareIccid) compactSingleLine.uppercase() else ""
 
         val uid = UID_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        val deviceType = DEVICE_TYPE_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val deviceType = DEVICE_TYPE_REGEX.find(text)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.trim('*', '_', '~', '`')
+            ?.replace(Regex("[*~`]"), "")
+            ?.replace(Regex("[ \\t]{2,}"), " ")
+            ?.trim()
+            .orEmpty()
 
         return ParsedDeviceDetails(
             vahanSerial = vahan,
@@ -106,13 +116,15 @@ object WhatsAppDetailsParser {
 
     /**
      * Normalizes a directly typed or pasted Vahan Serial Number.
-     * If the user pasted a labeled line ("Vahan: GPSB4GA...") or full *Details* block into the
-     * serial field, extracts the serial cleanly; otherwise strips whitespace/invisible chars and uppercases.
+     * If the user pasted a labeled line ("Vahan: GPSB4GA...", "Vahan - GPSB4GA...") or full *Details* block
+     * into the serial field, extracts the serial cleanly; otherwise strips whitespace/invisible chars and uppercases.
      */
     fun normalizeDirectVahanSerial(raw: String): String {
         val text = normalize(raw)
         if (text.isEmpty()) return ""
-        if (text.contains('\n') || text.contains('\r') || text.contains(':') || text.contains('=')) {
+        if (text.contains('\n') || text.contains('\r') || text.contains(':') || text.contains('=') ||
+            VAHAN_LABEL_REGEX.containsMatchIn(text)
+        ) {
             val extracted = parseDeviceMessage(text).vahanSerial
             if (extracted.isNotBlank()) return extracted
         }
@@ -120,7 +132,10 @@ object WhatsAppDetailsParser {
     }
 
     fun sanitizeForFilename(input: String): String {
-        val cleaned = normalize(input).uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val cleaned = normalize(input)
+            .uppercase()
+            .replace(Regex("[^A-Z0-9]"), "")
+            .take(MAX_FILENAME_TOKEN_LEN)
         return cleaned.ifBlank { "VEHICLE" }
     }
 }

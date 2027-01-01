@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VLTD Automation</string>
-    <string name="toolbar_subtitle">Vahan VLTD Portal</string>
 
     <!-- Bottom Navigation & Menus -->
     <string name="tab_automation">Automate</string>
@@ -27,8 +26,6 @@
     <string name="session_badge_default">CAPTCHA Login Required (tap Open Browser)</string>
     <string name="btn_verify">Verify</string>
     <string name="btn_open_browser">Open Browser</string>
-    <string name="btn_vahan_login">Vahan Login</string>
-    <string name="btn_gpsbull_ota">GPSBull OTA</string>
     <string name="switch_auto_open_browser">Auto-open Browser on Save / OTP / Login</string>
 
     <!-- Section 1: Add New VLTD -->
@@ -46,6 +43,7 @@
     <string name="hint_engine_last5">Vehicle Engine No (LAST 5 DIGITS)*</string>
     <string name="hint_vehicle_state">Vehicle State (default Gujarat)</string>
     <string name="hint_select_rto">Select RTO* (38 Gujarat RTOs)</string>
+    <string name="hint_select_rto_other">Select RTO (on Vahan page)</string>
 
     <string name="section_parsed_preview">Parsed Mapping Preview</string>
     <string name="parsed_preview_placeholder">Maker    : TRIPPLE7BULL INNOVATIONS PVT LTD\nModel    : GPSBULL-4G\nProvider : Growspace\nSerial   : (enter serial or paste details above)</string>
@@ -79,7 +77,6 @@
     <string name="activation_detail_default">Tap Check Status to fetch live IMEI, E-SIM &amp; ACTV code.</string>
     <string name="btn_run_esim_ota">Run E-SIM → OTA ACTV Flow</string>
     <string name="btn_check_status">Check Status</string>
-    <string name="btn_send_ota_only">Send OTA Only</string>
     <string name="btn_fill_final_activation">7/7 → OTP</string>
     <string name="cd_fill_final_activation">Fill final 7 of 7 activation OTP form</string>
 
@@ -103,12 +100,11 @@
     <string name="btn_browser_shot">Shot</string>
     <string name="cd_browser_shot">Capture screenshot of current portal page</string>
     <string name="btn_go_automate">Go Automate</string>
-    <string name="btn_vahan_session">Vahan Session</string>
     <string name="cd_vahan_webview">Vahan Parivahan VLTD Maker portal browser</string>
     <string name="cd_gpsbull_webview">GPSBull OTA portal browser</string>
 
     <!-- Tab 3: Settings -->
-    <string name="section_app_updates_default">App Updates (v1.3.3)</string>
+    <string name="section_app_updates_default">App Updates</string>
     <string name="hint_github_token">Optional GitHub Token (only for private repo)</string>
     <string name="btn_clear_github_token">Clear Token</string>
     <string name="switch_auto_check_updates">Auto-check for updates on app launch</string>

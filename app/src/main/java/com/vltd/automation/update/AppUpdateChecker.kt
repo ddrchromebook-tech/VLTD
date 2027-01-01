@@ -24,8 +24,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipFile
@@ -67,6 +70,7 @@ object AppUpdateChecker {
     private const val MIN_APK_BYTES = 1024L
     private const val MAX_REDIRECTS = 5
     private const val MAX_HTTP_RETRIES = 3
+    private val REDIRECT_HTTP_CODES = setOf(301, 302, 303, 307, 308)
     private val downloadInProgress = AtomicBoolean(false)
     private val VERSION_TAG_REGEX = Regex("^[vV]?\\d+(\\.\\d+){0,3}$")
     private val TRUSTED_CDN_HOSTS = setOf(
@@ -74,53 +78,88 @@ object AppUpdateChecker {
         "release-assets.githubusercontent.com"
     )
 
+    private fun hasUnsafePathTraversal(rawPath: String): Boolean {
+        val lower = rawPath.lowercase(Locale.ROOT)
+        if (lower.contains('\\') ||
+            lower.contains(';') ||
+            lower.contains("%2e") ||
+            lower.contains("%2f") ||
+            lower.contains("%5c") ||
+            lower.contains("%25") ||
+            lower.contains("%00")
+        ) {
+            return true
+        }
+        val segments = rawPath.split('/')
+        for (seg in segments) {
+            if (seg == "." || seg == "..") return true
+            if (seg.contains('%')) {
+                val decoded = runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrNull() ?: return true
+                if (decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\')) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun normalizedPathOrNull(trimmedUrl: String, url: URL): String? {
+        val rawPath = url.path.orEmpty()
+        if (hasUnsafePathTraversal(rawPath)) return null
+        val urlWithoutQueryOrFrag = trimmedUrl.substringBefore('#').substringBefore('?')
+        val normalized = runCatching { URI(urlWithoutQueryOrFrag).normalize().rawPath.orEmpty() }.getOrNull()
+            ?: return null
+        if (hasUnsafePathTraversal(normalized)) return null
+        return normalized
+    }
+
     internal fun isTrustedDownloadUrl(urlStr: String): Boolean = runCatching {
         if (urlStr.any { it == '\\' || it.code < 32 || it.code == 127 }) return@runCatching false
         val trimmed = urlStr.trim()
         if (trimmed.isEmpty()) return@runCatching false
         val url = URL(trimmed)
         if (!url.protocol.equals("https", ignoreCase = true)) return@runCatching false
-        if (url.userInfo != null || url.authority.orEmpty().contains('@')) return@runCatching false
+        val authority = url.authority.orEmpty()
+        if (url.userInfo != null || authority.contains('@') || authority.endsWith(':')) return@runCatching false
         if (url.port != -1 && url.port != 443) return@runCatching false
 
-        val host = url.host.lowercase()
-        val path = url.path.orEmpty()
-        if (path.contains("/../") || path.endsWith("/..") || path.contains("%2e%2e", ignoreCase = true)) {
-            return@runCatching false
-        }
+        val host = url.host.lowercase(Locale.ROOT)
+        val normalizedPath = normalizedPathOrNull(trimmed, url) ?: return@runCatching false
 
         when (host) {
             "github.com", "raw.githubusercontent.com" ->
-                path.startsWith(REPO_PATH_PREFIX, ignoreCase = true)
+                normalizedPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true)
             "api.github.com" ->
-                path.startsWith(API_REPO_PATH_PREFIX, ignoreCase = true)
+                normalizedPath.startsWith(API_REPO_PATH_PREFIX, ignoreCase = true)
             in TRUSTED_CDN_HOSTS ->
-                path.isNotBlank()
+                normalizedPath.startsWith("/") && normalizedPath.length > 1
             else -> false
         }
     }.getOrDefault(false)
 
     internal fun isTrustedReleaseHtmlUrl(urlStr: String): Boolean = runCatching {
         if (!UrlValidator.isSafeExternalHttpsUrl(urlStr)) return@runCatching false
-        val url = URL(urlStr.trim())
-        val host = url.host.lowercase()
-        val path = url.path.orEmpty()
-        if (path.contains("/../") || path.endsWith("/..") || path.contains("%2e%2e", ignoreCase = true)) {
-            return@runCatching false
-        }
+        val trimmed = urlStr.trim()
+        val url = URL(trimmed)
+        val host = url.host.lowercase(Locale.ROOT)
+        val normalizedPath = normalizedPathOrNull(trimmed, url) ?: return@runCatching false
         host == "github.com" && (
-            path.equals("/$GITHUB_OWNER/$GITHUB_REPO", ignoreCase = true) ||
-                path.startsWith(REPO_PATH_PREFIX, ignoreCase = true)
+            normalizedPath.equals("/$GITHUB_OWNER/$GITHUB_REPO", ignoreCase = true) ||
+                normalizedPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true)
             )
     }.getOrDefault(false)
 
-    private fun isRepoAuthEligible(url: URL): Boolean {
-        val host = url.host.lowercase()
-        val path = url.path.orEmpty()
-        return (host == "api.github.com" && path.startsWith(API_REPO_PATH_PREFIX, ignoreCase = true)) ||
+    internal fun isRepoAuthEligible(url: URL): Boolean = runCatching {
+        if (!url.protocol.equals("https", ignoreCase = true)) return@runCatching false
+        val authority = url.authority.orEmpty()
+        if (url.userInfo != null || authority.contains('@') || authority.endsWith(':')) return@runCatching false
+        if (url.port != -1 && url.port != 443) return@runCatching false
+        val normalizedPath = normalizedPathOrNull(url.toString(), url) ?: return@runCatching false
+        val host = url.host.lowercase(Locale.ROOT)
+        (host == "api.github.com" && normalizedPath.startsWith(API_REPO_PATH_PREFIX, ignoreCase = true)) ||
             ((host == "github.com" || host == "raw.githubusercontent.com") &&
-                path.startsWith(REPO_PATH_PREFIX, ignoreCase = true))
-    }
+                normalizedPath.startsWith(REPO_PATH_PREFIX, ignoreCase = true))
+    }.getOrDefault(false)
 
     suspend fun checkForUpdate(
         currentVersionName: String,
@@ -194,9 +233,13 @@ object AppUpdateChecker {
         currentVersionCode: Int,
         remote: AppUpdateInfo
     ): UpdateCheckResult {
-        val newerByCode = remote.versionCode > 0 && remote.versionCode > currentVersionCode
-        val newerBySemver = compareSemver(remote.versionName, currentVersionName) > 0
-        return if (newerByCode || newerBySemver) {
+        val isNewer = if (remote.versionCode > 0) {
+            // Authoritative monotonic Android versionCode check (consistent with verifyDownloadedApkIdentity)
+            remote.versionCode > currentVersionCode
+        } else {
+            compareSemver(remote.versionName, currentVersionName) > 0
+        }
+        return if (isNewer) {
             UpdateCheckResult.UpdateAvailable(remote)
         } else {
             UpdateCheckResult.UpToDate(
@@ -208,15 +251,18 @@ object AppUpdateChecker {
         }
     }
 
+    private fun JSONObject.optCleanString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
+
     internal fun parseGitHubReleaseJson(rawJson: String): AppUpdateInfo? = runCatching {
         val obj = JSONObject(rawJson)
-        val rawTag = obj.optString("tag_name").trim()
+        val rawTag = obj.optCleanString("tag_name").trim()
         if (rawTag.isBlank() || !VERSION_TAG_REGEX.matches(rawTag)) return null
 
-        val name = obj.optString("name").trim().ifBlank { "VLTD Automation $rawTag" }
-        val body = obj.optString("body").trim().take(1500)
+        val name = obj.optCleanString("name").trim().ifBlank { "VLTD Automation $rawTag" }
+        val body = obj.optCleanString("body").trim().take(1500)
             .ifBlank { "New update available on GitHub Releases." }
-        val htmlCandidate = obj.optString("html_url").trim()
+        val htmlCandidate = obj.optCleanString("html_url").trim()
         val htmlUrl = if (isTrustedReleaseHtmlUrl(htmlCandidate)) htmlCandidate else RELEASES_HTML_URL
 
         var apkDownloadUrl = ""
@@ -225,10 +271,10 @@ object AppUpdateChecker {
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
-                val assetName = asset.optString("name")
+                val assetName = asset.optCleanString("name")
                 if (assetName.endsWith(".apk", ignoreCase = true)) {
-                    val dlCandidate = asset.optString("browser_download_url").trim()
-                    val apiCandidate = asset.optString("url").trim()
+                    val dlCandidate = asset.optCleanString("browser_download_url").trim()
+                    val apiCandidate = asset.optCleanString("url").trim()
                     if (isTrustedDownloadUrl(dlCandidate)) apkDownloadUrl = dlCandidate
                     if (isTrustedDownloadUrl(apiCandidate)) apiAssetUrl = apiCandidate
                     if (apkDownloadUrl.isNotBlank() || apiAssetUrl.isNotBlank()) break
@@ -250,19 +296,19 @@ object AppUpdateChecker {
 
     internal fun parseVersionJson(rawJson: String): AppUpdateInfo? = runCatching {
         val obj = JSONObject(rawJson)
-        val rawVersionName = obj.optString("versionName").trim()
+        val rawVersionName = obj.optCleanString("versionName").trim()
         if (rawVersionName.isNotBlank() && !VERSION_TAG_REGEX.matches(rawVersionName)) return null
         val versionName = normalizeVersion(rawVersionName)
         val versionCode = obj.optInt("versionCode", 0)
         if (versionName.isBlank() && versionCode <= 0) return null
 
-        val title = obj.optString("title").trim()
+        val title = obj.optCleanString("title").trim()
             .ifBlank { "VLTD Automation v$versionName" }
-        val changelog = obj.optString("changelog").trim().take(1500)
+        val changelog = obj.optCleanString("changelog").trim().take(1500)
             .ifBlank { "Bug fixes and automation improvements." }
-        val apkCandidate = obj.optString("apkUrl").trim()
+        val apkCandidate = obj.optCleanString("apkUrl").trim()
         val apkUrl = if (isTrustedDownloadUrl(apkCandidate)) apkCandidate else ""
-        val releaseCandidate = obj.optString("releaseUrl").trim()
+        val releaseCandidate = obj.optCleanString("releaseUrl").trim()
         val releaseUrl = if (isTrustedReleaseHtmlUrl(releaseCandidate)) releaseCandidate else REPO_HTML_URL
 
         AppUpdateInfo(
@@ -305,8 +351,14 @@ object AppUpdateChecker {
 
     /**
      * Removes previously downloaded APKs and partial files from cacheDir/updates.
+     * Skips cleanup while an update download is actively running to avoid deleting `.part`/`.apk` files.
      */
     fun cleanupStaleUpdates(context: Context, keepFileName: String? = null) {
+        if (downloadInProgress.get()) return
+        cleanupStaleUpdatesUnchecked(context, keepFileName)
+    }
+
+    private fun cleanupStaleUpdatesUnchecked(context: Context, keepFileName: String? = null) {
         runCatching {
             val updatesDir = File(context.applicationContext.cacheDir, "updates")
             if (!updatesDir.exists() || !updatesDir.isDirectory) return
@@ -348,7 +400,7 @@ object AppUpdateChecker {
                 throw SecurityException("Untrusted update download URL blocked.")
             }
 
-            cleanupStaleUpdates(appContext)
+            cleanupStaleUpdatesUnchecked(appContext)
 
             val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
             val safeVer = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -430,12 +482,19 @@ object AppUpdateChecker {
                     }
                     verifyDownloadedApkIdentity(appContext, part)
 
-                    if (outFile.exists() && !outFile.delete()) {
-                        error("Unable to replace previous update file.")
-                    }
                     if (!part.renameTo(outFile)) {
-                        part.copyTo(outFile, overwrite = true)
-                        part.delete()
+                        if (outFile.exists() && !outFile.delete()) {
+                            error("Unable to replace previous update file.")
+                        }
+                        if (!part.renameTo(outFile)) {
+                            try {
+                                part.copyTo(outFile, overwrite = true)
+                            } catch (t: Throwable) {
+                                runCatching { outFile.delete() }
+                                throw t
+                            }
+                            runCatching { part.delete() }
+                        }
                     }
                     onProgress(100)
                     return@withContext Result.success(outFile)
@@ -502,18 +561,24 @@ object AppUpdateChecker {
                 }
             }
             activeConnection.set(conn)
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+            try {
+                val code = conn.responseCode
+                if (code in REDIRECT_HTTP_CODES) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    activeConnection.compareAndSet(conn, null)
+                    conn.disconnect()
+                    if (loc.isEmpty()) error("Redirect without Location header")
+                    val resolved = UrlValidator.resolveAgainst(currentUrl, loc)
+                    if (resolved.isBlank()) error("Invalid redirect Location header")
+                    currentUrl = resolved
+                    redirects++
+                } else {
+                    return conn
+                }
+            } catch (t: Throwable) {
                 activeConnection.compareAndSet(conn, null)
-                conn.disconnect()
-                if (loc.isEmpty()) error("Redirect without Location header")
-                val resolved = UrlValidator.resolveAgainst(currentUrl, loc)
-                if (resolved.isBlank()) error("Invalid redirect Location header")
-                currentUrl = resolved
-                redirects++
-            } else {
-                return conn
+                runCatching { conn.disconnect() }
+                throw t
             }
         }
         error("Too many redirects while downloading APK")
@@ -538,7 +603,10 @@ object AppUpdateChecker {
     private fun verifyDownloadedApkIdentity(context: Context, apkFile: File) {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
+            // Combine GET_SIGNING_CERTIFICATES and GET_SIGNATURES to work around AOSP #243324820
+            // on Android 13/14 where getPackageArchiveInfo leaves signingInfo == null without GET_SIGNATURES.
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         } else {
             @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
@@ -570,10 +638,24 @@ object AppUpdateChecker {
     private fun signingCertDigests(info: PackageInfo): Set<String> {
         val md = MessageDigest.getInstance("SHA-256")
         val sigBytes: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo ?: return emptySet()
-            val sigs = signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
-                ?: signingInfo.signingCertificateHistory
-            sigs?.map { it.toByteArray() }.orEmpty()
+            val signingInfo = info.signingInfo
+            val fromSigningInfo = if (signingInfo != null) {
+                val sigs = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+                        ?: signingInfo.signingCertificateHistory
+                }
+                sigs?.map { it.toByteArray() }.orEmpty()
+            } else {
+                emptyList()
+            }
+            if (fromSigningInfo.isNotEmpty()) {
+                fromSigningInfo
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures?.map { it.toByteArray() }.orEmpty()
+            }
         } else {
             @Suppress("DEPRECATION")
             info.signatures?.map { it.toByteArray() }.orEmpty()
@@ -643,58 +725,74 @@ object AppUpdateChecker {
     )
 
     private suspend fun httpGetString(urlStr: String, token: String): HttpResult {
-        var lastResult = HttpResult(-1, "", "", "Connection failed")
-        for (attempt in 0 until MAX_HTTP_RETRIES) {
-            currentCoroutineContext().ensureActive()
-            lastResult = try {
-                val parsed = URL(urlStr)
-                val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 12_000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "VLTD-Automation-Android")
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    if (token.isNotBlank() && isRepoAuthEligible(parsed)) {
-                        setRequestProperty("Authorization", "Bearer $token")
-                    }
-                }
-                try {
-                    val code = conn.responseCode
-                    val remaining = conn.getHeaderField("X-RateLimit-Remaining")?.trim().orEmpty()
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                        val sb = StringBuilder()
-                        val buf = CharArray(4096)
-                        while (sb.length < 512 * 1024) {
-                            val n = reader.read(buf)
-                            if (n <= 0) break
-                            sb.append(buf, 0, n)
-                        }
-                        sb.toString()
-                    }.orEmpty()
-                    HttpResult(code, body, remaining)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (ex: Exception) {
-                HttpResult(-1, "", "", ex.message ?: "Connection failed")
+        val activeConnection = AtomicReference<HttpURLConnection?>(null)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { activeConnection.getAndSet(null)?.disconnect() }
             }
-
-            val shouldRetry = (lastResult.code == -1 ||
-                (lastResult.code != 429 && NetworkResilience.isTransientHttpStatus(lastResult.code))) &&
-                attempt + 1 < MAX_HTTP_RETRIES
-            if (!shouldRetry) return lastResult
-            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_000L))
         }
-        return lastResult
+        try {
+            var lastResult = HttpResult(-1, "", "", "Connection failed")
+            for (attempt in 0 until MAX_HTTP_RETRIES) {
+                currentCoroutineContext().ensureActive()
+                lastResult = try {
+                    val parsed = URL(urlStr)
+                    val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10_000
+                        readTimeout = 12_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "VLTD-Automation-Android")
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                        if (token.isNotBlank() && isRepoAuthEligible(parsed)) {
+                            setRequestProperty("Authorization", "Bearer $token")
+                        }
+                    }
+                    activeConnection.set(conn)
+                    try {
+                        val code = conn.responseCode
+                        val remaining = conn.getHeaderField("X-RateLimit-Remaining")?.trim().orEmpty()
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                            val sb = StringBuilder()
+                            val buf = CharArray(4096)
+                            while (sb.length < 512 * 1024) {
+                                currentCoroutineContext().ensureActive()
+                                val n = reader.read(buf)
+                                if (n <= 0) break
+                                sb.append(buf, 0, n)
+                            }
+                            sb.toString()
+                        }.orEmpty()
+                        HttpResult(code, body, remaining)
+                    } finally {
+                        activeConnection.compareAndSet(conn, null)
+                        runCatching { conn.disconnect() }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    HttpResult(-1, "", "", ex.message ?: "Connection failed")
+                }
+
+                val shouldRetry = (lastResult.code == -1 ||
+                    (lastResult.code != 429 && NetworkResilience.isTransientHttpStatus(lastResult.code))) &&
+                    attempt + 1 < MAX_HTTP_RETRIES
+                if (!shouldRetry) return lastResult
+                delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_000L))
+            }
+            return lastResult
+        } finally {
+            cancelHandle?.dispose()
+            runCatching { activeConnection.getAndSet(null)?.disconnect() }
+        }
     }
 
-    private fun decodeGitHubContentsBase64(apiResponse: String): String = runCatching {
+    internal fun decodeGitHubContentsBase64(apiResponse: String): String = runCatching {
         val obj = JSONObject(apiResponse)
-        val b64 = obj.optString("content").replace("\n", "").replace("\r", "")
+        val b64 = obj.optCleanString("content").replace("\n", "").replace("\r", "")
+        if (b64.isEmpty()) return@runCatching ""
         String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
     }.getOrDefault("")
 }

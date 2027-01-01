@@ -90,6 +90,24 @@ class ModelsTest {
         assertFalse(missingOne.allSevenPassed)
     }
 
+    @Test
+    fun activationStatusResultHandlesSpaceAndCaseVariantsForEsimAndActvSms() {
+        val checks = listOf(
+            checkItem("login", true),
+            checkItem("pvt", true),
+            checkItem("health", true),
+            checkItem("emergency on", true),
+            checkItem("emergency off", true),
+            checkItem("E SIM Details", true),
+            checkItem("activation sms response", true)
+        )
+        val result = ActivationStatusResult(checks = checks)
+        assertTrue(result.esimPassed)
+        assertTrue(result.actvSmsPassed)
+        assertEquals(7, result.passedCount)
+        assertTrue(result.allSevenPassed)
+    }
+
     private fun checkItem(name: String, passed: Boolean) = ActivationCheckItem(
         name = name,
         passed = passed,

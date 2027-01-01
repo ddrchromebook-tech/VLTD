@@ -20,26 +20,42 @@ object AutomationScripts {
      * with double-hash protection, and focuses #captchaId:CaptchaID so the user only enters CAPTCHA.
      * Never touches CAPTCHA or auto-clicks Login.
      */
-    fun vahanAutoFillLoginJs(username: String, password: String): String = """
+    fun vahanAutoFillLoginJs(
+        username: String,
+        password: String,
+        forceRefill: Boolean = false
+    ): String = """
         (function() {
-            if (window.location.origin !== 'https://vahan.parivahan.gov.in') {
+            if (window.location.origin !== 'https://vahan.parivahan.gov.in' ||
+                (window.location.pathname || '').toLowerCase().indexOf('welcome.xhtml') === -1) {
                 return 'WRONG_ORIGIN';
             }
             var userEl = document.getElementById('tf_USER_ID');
             var passEl = document.getElementById('tf_PASSWORD');
             if (!userEl || !passEl) return 'NO_LOGIN_FORM';
 
+            function safeScroll(el) {
+                if (!el || typeof el.scrollIntoView !== 'function') return;
+                try {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                } catch (e1) {
+                    try { el.scrollIntoView(false); } catch (e2) {}
+                }
+            }
+
             var saltEl = document.getElementById('txtNumber');
             var salt = saltEl ? String(saltEl.value || '') : '';
             var hex64 = /^[0-9a-f]{64}$/i;
+            var forceRefill = ${if (forceRefill) "true" else "false"};
 
-            if (userEl.value === ${q(username.trim())} &&
+            if (!forceRefill &&
+                userEl.value === ${q(username.trim())} &&
                 hex64.test(passEl.value || '') &&
                 window.__vltdLoginFilledForSalt === salt &&
                 window.__vltdHashedPassValue === passEl.value) {
                 var cap0 = document.getElementById('captchaId:CaptchaID');
                 if (cap0) {
-                    cap0.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    safeScroll(cap0);
                     cap0.focus();
                 }
                 return 'ALREADY_FILLED';
@@ -72,6 +88,7 @@ object AutomationScripts {
             passEl.dispatchEvent(new Event('change', { bubbles: true }));
 
             window.__vltdHashedPassValue = '';
+            window.__vltdLoginFilledForSalt = '';
             try {
                 if (typeof window.checkit === 'function') {
                     window.checkit();
@@ -84,7 +101,7 @@ object AutomationScripts {
 
             var cap = document.getElementById('captchaId:CaptchaID');
             if (cap) {
-                cap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                safeScroll(cap);
                 cap.focus();
             }
             return 'FILLED';
@@ -393,7 +410,11 @@ object AutomationScripts {
                                 dlg.style.right = '2vw';
                                 dlg.style.maxWidth = '96vw';
                             }
-                            t.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            try {
+                                t.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            } catch (e1) {
+                                try { t.scrollIntoView(false); } catch (e2) {}
+                            }
                         } catch (ignore) {}
                     }, 220);
                 }, true);
@@ -469,7 +490,7 @@ object AutomationScripts {
                 .replace(/\s+/g, ' ').trim().slice(0, 600);
             var combined = title + ' ' + bodyText;
             var m = combined.match(/\b(502|503|504|500)\b\s*(?:bad\s+gateway|service\s+(?:temporarily\s+)?unavailable|gateway\s+time-?out|internal\s+server\s+error)/i) ||
-                combined.match(/(?:bad\s+gateway|service\s+(?:temporarily\s+)?unavailable|gateway\s+time-?out|temporarily\s+unable\s+to\s+service|ERR_TIMED_OUT|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE)/i);
+                combined.match(/(?:bad\s+gateway|service\s+(?:temporarily\s+)?unavailable|gateway\s+time-?out|temporarily\s+unable\s+to\s+service|ERR_TIMED_OUT|ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE|ERR_HTTP2_PROTOCOL_ERROR)/i);
             if (!m) {
                 return JSON.stringify({ isProxyError: false, code: 0, title: title });
             }
@@ -598,7 +619,7 @@ object AutomationScripts {
                 var isWarnIcon = !!dlg.querySelector('.ui-messages-warn-icon, .ui-icon-alert');
                 var isErrIcon = !!dlg.querySelector('.ui-messages-error-icon, .ui-messages-fatal-icon');
                 var looksSuccess = /\b(success(?:fully)?|uploaded|saved|submitted|completed)\b/i.test(dialogText) &&
-                    !/\b(fail(?:ed)?|error|not\s+uploaded|not\s+saved|invalid|already)\b/i.test(dialogText);
+                    !/\b(fail(?:ed|ure)?|error|not\s+(?:uploaded|saved|submitted|completed)|cannot|can't|unable|invalid|already|unsuccessful|rejected|denied)\b/i.test(dialogText);
 
                 if (isErrIcon) {
                     dialogSeverity = 'error';
@@ -806,19 +827,29 @@ object AutomationScripts {
             (function() {
                 var el = document.getElementById('txt_SrNo');
                 if (!el) return 'NO_INPUT';
-                el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                try {
+                    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+                } catch (e1) {
+                    try { el.scrollIntoView(false); } catch (e2) {}
+                }
                 el.focus();
                 el.value = ${q(clean)};
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
-                try {
-                    el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-                    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-                } catch (e) {
-                    el.dispatchEvent(new Event('blur', { bubbles: false }));
-                    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                var blurFired = false;
+                var onBlurOnce = function() { blurFired = true; };
+                el.addEventListener('blur', onBlurOnce);
+                try { el.blur(); } catch (ignore) {}
+                el.removeEventListener('blur', onBlurOnce);
+                if (!blurFired) {
+                    try {
+                        el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                        el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                    } catch (e) {
+                        el.dispatchEvent(new Event('blur', { bubbles: false }));
+                        el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                    }
                 }
-                el.blur();
                 return 'TRIGGERED';
             })();
         """.trimIndent()
@@ -991,20 +1022,30 @@ object AutomationScripts {
             (function() {
                 var el = document.getElementById(${q(elementId)});
                 if (!el) return 'NO_INPUT';
-                el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                try {
+                    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+                } catch (e1) {
+                    try { el.scrollIntoView(false); } catch (e2) {}
+                }
                 el.focus();
                 el.value = ${q(normalized)};
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 if (${if (fireBlur) "true" else "false"}) {
-                    try {
-                        el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-                        el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-                    } catch (e) {
-                        el.dispatchEvent(new Event('blur', { bubbles: false }));
-                        el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                    var blurFired = false;
+                    var onBlurOnce = function() { blurFired = true; };
+                    el.addEventListener('blur', onBlurOnce);
+                    try { el.blur(); } catch (ignore) {}
+                    el.removeEventListener('blur', onBlurOnce);
+                    if (!blurFired) {
+                        try {
+                            el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                            el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                        } catch (e) {
+                            el.dispatchEvent(new Event('blur', { bubbles: false }));
+                            el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                        }
                     }
-                    el.blur();
                 }
                 return 'OK';
             })();
@@ -1036,7 +1077,11 @@ object AutomationScripts {
                 }
             }
             if (!btn) return 'NO_BUTTON';
-            btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try {
+                btn.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } catch (e1) {
+                try { btn.scrollIntoView(false); } catch (e2) {}
+            }
             btn.click();
             return 'CLICKED';
         })();
@@ -1116,13 +1161,21 @@ object AutomationScripts {
 
     fun scrollToErrorBannerJs(): String = """
         (function() {
+            function safeScroll(el, blockPos) {
+                if (!el || typeof el.scrollIntoView !== 'function') return;
+                try {
+                    el.scrollIntoView({ behavior: 'auto', block: blockPos || 'center' });
+                } catch (e1) {
+                    try { el.scrollIntoView(blockPos === 'start'); } catch (e2) {}
+                }
+            }
             var el = document.getElementById('primefacesmessagedlg');
             if (el && window.getComputedStyle(el).display !== 'none' && window.getComputedStyle(el).visibility !== 'hidden') {
-                el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                safeScroll(el, 'center');
                 return;
             }
             var msg = document.getElementById('msg') || document.getElementById('kitPanel');
-            if (msg) msg.scrollIntoView({ behavior: 'instant', block: 'start' });
+            if (msg) safeScroll(msg, 'start');
         })();
     """.trimIndent()
 
@@ -1346,14 +1399,28 @@ object AutomationScripts {
 
     fun scrapeActivationStatusJs(): String = """
         (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var cur = el;
+                while (cur && cur !== document.documentElement) {
+                    var st = window.getComputedStyle(cur);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                    cur = cur.parentElement;
+                }
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+
             var panel = document.getElementById('activationPanel');
+            var panelVis = isVis(panel);
             var tableRow = document.querySelector('#datatable_model_table_data tr');
             var cells = tableRow ? Array.from(tableRow.querySelectorAll('td')).map(function(td) {
                 return (td.innerText || td.textContent || '').trim();
             }) : [];
 
             var checks = [];
-            if (panel) {
+            if (panelVis) {
                 var rows = panel.querySelectorAll('.ui-grid-row.row-gap');
                 rows.forEach(function(row) {
                     var box = row.querySelector('.status-box');
@@ -1387,7 +1454,7 @@ object AutomationScripts {
             }
 
             return JSON.stringify({
-                hasPanel: !!panel && checks.length > 0,
+                hasPanel: panelVis && checks.length > 0,
                 vehicleKey: vehicleKey,
                 vehicleLabel: vehicleLabel,
                 deviceSrNo: cells.length > 5 ? (cells[1] || '') : '',
@@ -1565,7 +1632,9 @@ object AutomationScripts {
                 return parts.join(' ').toLowerCase();
             }
 
-            var skipRe = /\b(otp|captcha|imei|iccid|serial|srno|chassis|reg\s*no|filter|search)\b|otp|captcha/i;
+            var hardSkipRe = /\b(captcha|imei|iccid|serial|srno|chassis|reg\s*no|filter|search)\b|captcha/i;
+            var otpOnlyRe = /\b(enter\s*otp|verify\s*otp|otp\s*(?:code|no\.?|number|pin|val))\b/i;
+            var otpWordRe = /otp/i;
             var mobileRe = /mobile|phone|contact|\bmob\b/i;
             var nameRe = /name|owner|customer|person|holder/i;
 
@@ -1574,18 +1643,32 @@ object AutomationScripts {
                 el.value = val;
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
-                try {
-                    el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-                    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-                } catch (e) {
-                    el.dispatchEvent(new Event('blur', { bubbles: false }));
-                    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                var blurFired = false;
+                var onBlurOnce = function() { blurFired = true; };
+                el.addEventListener('blur', onBlurOnce);
+                try { el.blur(); } catch (ignore) {}
+                el.removeEventListener('blur', onBlurOnce);
+                if (!blurFired) {
+                    try {
+                        el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                        el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                    } catch (e) {
+                        el.dispatchEvent(new Event('blur', { bubbles: false }));
+                        el.dispatchEvent(new Event('focusout', { bubbles: true }));
+                    }
                 }
-                el.blur();
             }
 
             var cleanName = ${q(customerName.trim())};
-            var cleanMobile = ${q(customerMobile.trim().replace(Regex("[^0-9+]"), ""))};
+            var cleanMobile = ${q(
+                customerMobile.trim().replace(Regex("[^0-9]"), "").let { d ->
+                    when {
+                        d.length == 12 && d.startsWith("91") -> d.substring(2)
+                        d.length == 11 && d.startsWith("0") -> d.substring(1)
+                        else -> d
+                    }
+                }
+            )};
             var nameFilled = false;
             var mobileFilled = false;
             var used = [];
@@ -1594,7 +1677,12 @@ object AutomationScripts {
                 var own = ownContext(el);
                 var near = nearContext(el);
                 var isNumericType = el.type === 'tel' || el.type === 'number' || el.maxLength === 10;
-                var excluded = skipRe.test(own) || skipRe.test(near);
+                var hasMobileOrNameOwn = mobileRe.test(own) || nameRe.test(own);
+                var hasMobileOrNameNear = mobileRe.test(near) || nameRe.test(near);
+                var excluded = hardSkipRe.test(own) || hardSkipRe.test(near) ||
+                    otpOnlyRe.test(own) || otpOnlyRe.test(near) ||
+                    (otpWordRe.test(own) && !hasMobileOrNameOwn) ||
+                    (otpWordRe.test(near) && !hasMobileOrNameNear && !hasMobileOrNameOwn);
                 return { el: el, own: own, near: near, isNumericType: isNumericType, excluded: excluded };
             });
 
@@ -1626,10 +1714,13 @@ object AutomationScripts {
                 }
             });
 
-            if (used.length > 0) {
-                used[used.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
-            } else if (textInputs.length > 0) {
-                textInputs[textInputs.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+            var scrollTarget = used.length > 0 ? used[used.length - 1] : (textInputs.length > 0 ? textInputs[textInputs.length - 1] : null);
+            if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') {
+                try {
+                    scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                } catch (e1) {
+                    try { scrollTarget.scrollIntoView(false); } catch (e2) {}
+                }
             }
 
             return JSON.stringify({
@@ -1808,13 +1899,30 @@ object AutomationScripts {
             var passInput = document.querySelector('input[type="password"]');
             if (!isVis(passInput)) return 'NO_LOGIN_FORM';
 
-            var userCandidates = document.querySelectorAll('input[name*="user" i], input[name*="email" i], input[placeholder*="user" i], input[placeholder*="id" i], input[type="email"], input[type="text"]');
-            var userInput = null;
-            for (var i = 0; i < userCandidates.length; i++) {
-                if (isVis(userCandidates[i])) {
-                    userInput = userCandidates[i];
-                    break;
+            var scope = passInput.form || (passInput.closest ? passInput.closest('form') : null) || document;
+            var userSelectors = [
+                'input[name*="user" i]',
+                'input[name*="email" i]',
+                'input[placeholder*="user" i]',
+                'input[placeholder*="email" i]',
+                'input[placeholder*="id" i]',
+                'input[type="email"]',
+                'input[type="text"]'
+            ];
+            function findUserInputIn(root) {
+                for (var s = 0; s < userSelectors.length; s++) {
+                    var list = root.querySelectorAll(userSelectors[s]);
+                    for (var i = 0; i < list.length; i++) {
+                        if (list[i] !== passInput && isVis(list[i])) {
+                            return list[i];
+                        }
+                    }
                 }
+                return null;
+            }
+            var userInput = findUserInputIn(scope);
+            if (!userInput && scope !== document) {
+                userInput = findUserInputIn(document);
             }
             if (!userInput) return 'NO_USER_INPUT';
 
@@ -1827,8 +1935,15 @@ object AutomationScripts {
             passInput.dispatchEvent(new Event('input', { bubbles: true }));
             passInput.dispatchEvent(new Event('change', { bubbles: true }));
 
-            var submitBtn = document.querySelector('button[type="submit"]');
+            var submitBtn = scope.querySelector('button[type="submit"]') || document.querySelector('button[type="submit"]');
             if (!isVis(submitBtn)) {
+                submitBtn = Array.from((scope || document).querySelectorAll('button')).find(function(b) {
+                    if (!isVis(b)) return false;
+                    var t = (b.innerText || '').trim().toLowerCase();
+                    return t.indexOf('login') !== -1 || t.indexOf('sign in') !== -1;
+                });
+            }
+            if (!submitBtn && scope !== document) {
                 submitBtn = Array.from(document.querySelectorAll('button')).find(function(b) {
                     if (!isVis(b)) return false;
                     var t = (b.innerText || '').trim().toLowerCase();
@@ -1905,7 +2020,11 @@ object AutomationScripts {
                 curVal.indexOf('vltd activation ·') === 0) {
                 return 'ALREADY_VLTD_ACTIVATION';
             }
-            cmdCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try {
+                cmdCtrl.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } catch (e1) {
+                try { cmdCtrl.scrollIntoView(false); } catch (e2) {}
+            }
             try { cmdCtrl.focus(); } catch (ignore) {}
             if (cmdCtrl.tagName === 'INPUT') {
                 try {
@@ -1976,7 +2095,11 @@ object AutomationScripts {
                         parent = parent.parentElement;
                     }
                 } catch (ignore) {}
-                try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (ignore) {}
+                try {
+                    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+                } catch (e1) {
+                    try { el.scrollIntoView(false); } catch (e2) {}
+                }
             }
 
             var targetVal = ${q(optionValue.trim())};
@@ -2131,7 +2254,11 @@ object AutomationScripts {
             if (cur === t1 || (t2 && cur === t2)) {
                 return 'ALREADY_SELECTED';
             }
-            stateCtrl.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try {
+                stateCtrl.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } catch (e1) {
+                try { stateCtrl.scrollIntoView(false); } catch (e2) {}
+            }
             try { stateCtrl.focus(); } catch (ignore) {}
             if (stateCtrl.tagName === 'INPUT') {
                 try {
@@ -2145,7 +2272,22 @@ object AutomationScripts {
 
     fun gpsBullFillUniqueCodeJs(code6: String): String = """
         (function() {
-            var codeInput = document.querySelector('input[placeholder*="6-digit" i], input[maxlength="6"]');
+            function isVis(el) {
+                if (!el || el.disabled || el.readOnly) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var candidates = document.querySelectorAll('input[placeholder*="6-digit" i], input[maxlength="6"]');
+            var codeInput = null;
+            for (var i = 0; i < candidates.length; i++) {
+                if (isVis(candidates[i])) {
+                    codeInput = candidates[i];
+                    break;
+                }
+            }
             if (!codeInput) return 'NO_CODE_INPUT';
             var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
             nativeSetter.call(codeInput, ${q(code6.trim())});
@@ -2219,9 +2361,16 @@ object AutomationScripts {
      */
     fun gpsBullSnapshotRecentCommandsJs(imei: String, code6: String): String = """
         (function() {
+            function stripVolatileTime(s) {
+                return String(s || '')
+                    .replace(/\b(?:just\s*now|a\s+few\s+seconds?\s+ago|\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hr?s?|hours?|days?|[smhd])\s*ago)\b/gi, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+            }
             var targetImei = ${q(imei.trim())};
             var targetCode = ${q(code6.trim())};
             var whenKeys = [];
+            var loaded = false;
 
             var table = document.querySelector('.mantine-datatable-table, table');
             if (table) {
@@ -2236,6 +2385,7 @@ object AutomationScripts {
                     else if (/ack|resp|reply|result/.test(h)) cols.ack = hIdx;
                 }
                 var rows = table.querySelectorAll('tbody tr');
+                loaded = rows.length > 0 || !document.querySelector('.mantine-Loader-root, .mantine-Skeleton-root');
                 for (var i = 0; i < rows.length; i++) {
                     var cells = Array.from(rows[i].querySelectorAll('td')).map(function(td) {
                         return (td.innerText || td.textContent || '').trim();
@@ -2244,16 +2394,21 @@ object AutomationScripts {
                     var rowImei = cells[cols.imei] || '';
                     var rowCmd = cells[cols.cmd] || '';
                     if (rowImei.indexOf(targetImei) !== -1 && (targetCode === '' || rowCmd.indexOf(targetCode) !== -1)) {
-                        var whenVal = cells[cols.when] || '';
+                        var whenVal = stripVolatileTime(cells[cols.when] || '');
                         whenKeys.push(whenVal + '|' + rowImei + '|' + rowCmd);
                     }
                 }
             } else {
                 // Mobile card layout (dc cards under Recent tab)
+                var hasLoader = !!document.querySelector('.mantine-Loader-root, .mantine-Skeleton-root');
                 var allEls = Array.from(document.querySelectorAll('button, [role="button"], .mantine-Paper-root, .mantine-Card-root, div'));
+                var anyCommandCard = false;
                 function isMatchingCard(el) {
                     var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                     if (!txt || txt.length > 480) return false;
+                    if (/\b(queued|sent|completed|failed|retries)\b/i.test(txt) && /\d{15}/.test(txt)) {
+                        anyCommandCard = true;
+                    }
                     if (txt.indexOf(targetImei) === -1) return false;
                     if (targetCode !== '' && txt.indexOf(targetCode) === -1) return false;
                     if (!/\b(queued|sent|completed|failed|retries)\b/i.test(txt)) return false;
@@ -2270,11 +2425,15 @@ object AutomationScripts {
                     var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                     if (seenCards.indexOf(txt) === -1) {
                         seenCards.push(txt);
-                        whenKeys.push(txt.slice(0, 120));
+                        whenKeys.push(stripVolatileTime(txt).slice(0, 120));
                     }
                 }
+                var bodyText = (document.body ? (document.body.innerText || document.body.textContent || '') : '').toLowerCase();
+                var hasEmptyNotice = bodyText.indexOf('no commands') !== -1 || bodyText.indexOf('no recent') !== -1;
+                loaded = !hasLoader && (anyCommandCard || hasEmptyNotice || whenKeys.length > 0);
             }
             return JSON.stringify({
+                loaded: loaded,
                 matchCount: whenKeys.length,
                 whenKeys: whenKeys
             });
@@ -2291,12 +2450,31 @@ object AutomationScripts {
         preSnapshotJson: String
     ): String = """
         (function() {
+            function stripVolatileTime(s) {
+                return String(s || '')
+                    .replace(/\b(?:just\s*now|a\s+few\s+seconds?\s+ago|\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hr?s?|hours?|days?|[smhd])\s*ago)\b/gi, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+            }
+            function hasRelativeTime(s) {
+                return /\b(?:just\s*now|a\s+few\s+seconds?\s+ago|\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hr?s?|hours?|days?|[smhd])\s*ago)\b/i.test(String(s || ''));
+            }
+            function isFreshRelativeTime(s) {
+                var t = String(s || '').toLowerCase();
+                if (/\b(?:just\s*now|a\s+few\s+seconds?\s+ago)\b/.test(t)) return true;
+                var m = t.match(/\b(\d+)\s*(?:s|sec(?:ond)?s?)\s*ago\b/);
+                return !!(m && parseInt(m[1], 10) <= 20);
+            }
+
             var preCount = 0;
             var preKeys = {};
             try {
                 var snap = JSON.parse(${q(preSnapshotJson)});
                 preCount = snap.matchCount || 0;
-                (snap.whenKeys || []).forEach(function(k) { preKeys[k] = true; });
+                (snap.whenKeys || []).forEach(function(k) {
+                    preKeys[k] = true;
+                    preKeys[stripVolatileTime(k)] = true;
+                });
             } catch (e) {}
 
             var targetImei = ${q(imei.trim())};
@@ -2335,7 +2513,8 @@ object AutomationScripts {
                             ackText: rowAck.trim(),
                             ackOkAria: !!rows[i].querySelector('[aria-label="Ack OK"]'),
                             nackAria: !!rows[i].querySelector('[aria-label="NACK"]'),
-                            key: rowWhen + '|' + rowImei + '|' + rowCmd
+                            rawTimeSource: rowWhen,
+                            key: stripVolatileTime(rowWhen) + '|' + rowImei + '|' + rowCmd
                         });
                     }
                 }
@@ -2373,7 +2552,8 @@ object AutomationScripts {
                         ackText: txt,
                         ackOkAria: !!el.querySelector('[aria-label="Ack OK"]'),
                         nackAria: !!el.querySelector('[aria-label="NACK"]'),
-                        key: txt.slice(0, 120)
+                        rawTimeSource: txt,
+                        key: stripVolatileTime(txt).slice(0, 120)
                     });
                 }
             }
@@ -2383,8 +2563,9 @@ object AutomationScripts {
                 picked = matches[0];
             } else {
                 for (var m = 0; m < matches.length; m++) {
-                    if (!preKeys[matches[m].key]) {
-                        picked = matches[m];
+                    var cand = matches[m];
+                    if (!preKeys[cand.key] && (!hasRelativeTime(cand.rawTimeSource) || isFreshRelativeTime(cand.rawTimeSource))) {
+                        picked = cand;
                         break;
                     }
                 }
@@ -2399,7 +2580,7 @@ object AutomationScripts {
             var ackCrossRe = /\back\s*\u2717/i;
             var ackTick = !!picked.ackOkAria || ackTickRe.test(picked.ackText);
             var ackCross = !!picked.nackAria || ackCrossRe.test(picked.ackText);
-            var badAckRe = /\b(NOT\s*OK|NOK|FAIL(?:ED)?|ERROR|INVALID|DENIED|TIMEOUT)\b/i;
+            var badAckRe = /\b(NOT\s*OK|NOK|NACK|FAIL(?:ED)?|ERROR|INVALID|DENIED|TIMEOUT)\b/i;
             var isOk = picked.status.indexOf('completed') !== -1 &&
                 !ackCross &&
                 (ackTick || okRe.test(picked.ackText)) &&
@@ -2531,13 +2712,20 @@ object AutomationScripts {
                 input.value = ${q(cleanVeh)};
                 input.dispatchEvent(new Event('input', { bubbles: true }));
                 input.dispatchEvent(new Event('change', { bubbles: true }));
-                try {
-                    input.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-                    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-                } catch (e) {
-                    input.dispatchEvent(new Event('blur', { bubbles: false }));
+                var blurFired = false;
+                var onBlurOnce = function() { blurFired = true; };
+                input.addEventListener('blur', onBlurOnce);
+                try { input.blur(); } catch (ignore) {}
+                input.removeEventListener('blur', onBlurOnce);
+                if (!blurFired) {
+                    try {
+                        input.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+                        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+                    } catch (e) {
+                        input.dispatchEvent(new Event('blur', { bubbles: false }));
+                        input.dispatchEvent(new Event('focusout', { bubbles: true }));
+                    }
                 }
-                input.blur();
 
                 var btn = document.getElementById('j_idt83');
                 if (!isVisEnabled(btn) || (btn.innerText || btn.textContent || '').trim().toLowerCase() !== 'print') {
@@ -2616,14 +2804,57 @@ object AutomationScripts {
                 var tid = ${q(transferId)};
                 var url = ${q(urlOrEmpty.trim())};
                 var maxBytes = 15 * 1024 * 1024;
+                var maxBase64Chars = Math.ceil((maxBytes * 4) / 3) + 64;
+                var expectedOrigin = 'https://vahan.parivahan.gov.in';
 
                 function fail(msg) {
                     try { window.AndroidBridge.onReceiptChunkEnd(tid, false, String(msg || 'ERROR')); } catch (ignore) {}
                 }
 
+                function hasPdfMagicBytes(bytes) {
+                    if (!bytes || bytes.length < 5) return false;
+                    var offset = 0;
+                    if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+                        offset = 3;
+                    }
+                    while (offset < bytes.length && offset < 32) {
+                        var b = bytes[offset];
+                        if (b === 0x20 || b === 0x09 || b === 0x0A || b === 0x0D) {
+                            offset++;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (bytes.length - offset < 5) return false;
+                    return bytes[offset] === 0x25 && bytes[offset + 1] === 0x50 &&
+                        bytes[offset + 2] === 0x44 && bytes[offset + 3] === 0x46 &&
+                        bytes[offset + 4] === 0x2D;
+                }
+
+                function fetchWithTimeout(targetUrl, options, timeoutMs) {
+                    if (typeof AbortController === 'function') {
+                        var ctrl = new AbortController();
+                        var opts = {};
+                        var keys = Object.keys(options || {});
+                        for (var k = 0; k < keys.length; k++) opts[keys[k]] = options[keys[k]];
+                        opts.signal = ctrl.signal;
+                        var timer = setTimeout(function() {
+                            try { ctrl.abort(); } catch (ignore) {}
+                        }, timeoutMs);
+                        return fetch(targetUrl, opts).then(function(resp) {
+                            clearTimeout(timer);
+                            return resp;
+                        }, function(err) {
+                            clearTimeout(timer);
+                            throw err;
+                        });
+                    }
+                    return fetch(targetUrl, options);
+                }
+
                 function streamBuffer(buf) {
                     var bytes = new Uint8Array(buf);
-                    if (bytes.length < 4 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+                    if (!hasPdfMagicBytes(bytes)) {
                         fail('NOT_PDF');
                         return;
                     }
@@ -2648,9 +2879,23 @@ object AutomationScripts {
 
                 if (url.toLowerCase().indexOf('data:') === 0) {
                     try {
+                        if (!/^data:application\/pdf(?:;[^,]*)?;base64,/i.test(url)) {
+                            fail('INVALID_DATA_URL');
+                            return 'STARTED';
+                        }
                         var comma = url.indexOf(',');
                         if (comma === -1) { fail('INVALID_DATA_URL'); return 'STARTED'; }
                         var b64 = url.slice(comma + 1).replace(/\s+/g, '');
+                        if (!b64.length) { fail('EMPTY_DATA_URL'); return 'STARTED'; }
+                        if (b64.length > maxBase64Chars) { fail('PDF_TOO_LARGE'); return 'STARTED'; }
+                        var headLen = Math.min(b64.length, 64);
+                        headLen = headLen - (headLen % 4);
+                        if (headLen < 8) { fail('NOT_PDF'); return 'STARTED'; }
+                        var headBin = atob(b64.slice(0, headLen));
+                        var headBytes = new Uint8Array(headBin.length);
+                        for (var h = 0; h < headBin.length; h++) headBytes[h] = headBin.charCodeAt(h);
+                        if (!hasPdfMagicBytes(headBytes)) { fail('NOT_PDF'); return 'STARTED'; }
+
                         window.AndroidBridge.onReceiptChunkStart(tid);
                         for (var i = 0; i < b64.length; i += 65536) {
                             window.AndroidBridge.onReceiptChunk(tid, b64.slice(i, i + 65536));
@@ -2661,7 +2906,11 @@ object AutomationScripts {
                 }
 
                 if (url.toLowerCase().indexOf('blob:') === 0) {
-                    fetch(url).then(function(r) {
+                    if (url.toLowerCase().indexOf('blob:' + expectedOrigin + '/') !== 0) {
+                        fail('UNTRUSTED_BLOB_URL');
+                        return 'STARTED';
+                    }
+                    fetchWithTimeout(url, {}, 15000).then(function(r) {
                         if (!r.ok) throw new Error('HTTP ' + r.status);
                         return r.arrayBuffer();
                     }).then(streamBuffer).catch(fail);
@@ -2694,17 +2943,22 @@ object AutomationScripts {
                         params.set('action', 'certprnt');
                     }
 
-                    var actionUrl = form.getAttribute('action')
-                        ? new URL(form.getAttribute('action'), window.location.href).href
-                        : window.location.href;
+                    var resolvedAction = form.getAttribute('action')
+                        ? new URL(form.getAttribute('action'), window.location.href)
+                        : new URL(window.location.href);
+                    if (resolvedAction.origin !== expectedOrigin) {
+                        fail('UNTRUSTED_POST_ORIGIN');
+                        return 'STARTED';
+                    }
+                    var actionUrl = resolvedAction.href;
 
                     function doPostAttempt(attempt) {
-                        fetch(actionUrl, {
+                        fetchWithTimeout(actionUrl, {
                             method: 'POST',
                             credentials: 'include',
                             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                             body: params.toString()
-                        }).then(function(r) {
+                        }, 10000).then(function(r) {
                             var transient = r.status === 408 || r.status === 429 || r.status >= 500;
                             if (transient && attempt < 2) {
                                 setTimeout(function() { doPostAttempt(attempt + 1); }, (attempt + 1) * 1200);
@@ -2749,6 +3003,13 @@ object AutomationScripts {
     fun uploadChunkInitJs(): String = """
         (function() {
             window.__vltdUploadChunks = [];
+            return 'OK';
+        })();
+    """.trimIndent()
+
+    fun clearUploadChunksJs(): String = """
+        (function() {
+            window.__vltdUploadChunks = null;
             return 'OK';
         })();
     """.trimIndent()
@@ -2908,7 +3169,11 @@ object AutomationScripts {
                 }
             }
             if (!btn) return 'NO_UPLOAD_BTN';
-            btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+            try {
+                btn.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } catch (e1) {
+                try { btn.scrollIntoView(false); } catch (e2) {}
+            }
             btn.click();
             return 'CLICKED_UPLOAD';
         })();

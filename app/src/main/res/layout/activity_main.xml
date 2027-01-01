@@ -1,17 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/mainContentRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/vltd_surface">
-
-    <LinearLayout
-        android:id="@+id/mainContentRoot"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/vltd_surface"
-        android:orientation="vertical">
+    android:orientation="vertical">
 
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/toolbar"
@@ -20,6 +14,7 @@
             android:background="@color/vltd_toolbar"
             android:theme="@style/ThemeOverlay.Material3.Dark.ActionBar"
             app:menu="@menu/toolbar_menu"
+            app:popupTheme="@style/ThemeOverlay.Material3.Light"
             app:title="@string/app_name"
             app:titleTextColor="@color/vltd_on_primary" />
 
@@ -81,7 +76,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:contentDescription="@string/cd_dismiss_alert"
-                    android:minWidth="0dp"
+                    android:minWidth="48dp"
                     android:paddingHorizontal="10dp"
                     android:text="@string/btn_ok"
                     android:textColor="@color/vltd_error"
@@ -123,24 +118,27 @@
                             android:id="@+id/btnModeAddVltd"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="wrap_content"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
+                            android:paddingHorizontal="8dp"
                             android:text="@string/mode_add_vltd" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnModeActivation"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="wrap_content"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
+                            android:paddingHorizontal="8dp"
                             android:text="@string/mode_activation" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnModeReceipt"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="wrap_content"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
+                            android:paddingHorizontal="8dp"
                             android:text="@string/mode_receipt" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
 
@@ -179,11 +177,11 @@
                                     android:id="@+id/btnStopAutomation"
                                     style="@style/Widget.Material3.Button.TonalButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="36dp"
+                                    android:layout_height="48dp"
                                     android:contentDescription="@string/cd_stop_automation"
-                                    android:insetTop="0dp"
-                                    android:insetBottom="0dp"
-                                    android:minWidth="0dp"
+                                    android:insetTop="6dp"
+                                    android:insetBottom="6dp"
+                                    android:minWidth="48dp"
                                     android:paddingHorizontal="12dp"
                                     android:text="@string/btn_stop"
                                     android:textColor="@color/vltd_error"
@@ -214,7 +212,7 @@
                                     style="@style/Widget.Material3.Button.TextButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:minWidth="0dp"
+                                    android:minWidth="48dp"
                                     android:paddingHorizontal="8dp"
                                     android:text="@string/btn_verify"
                                     android:textSize="12sp" />
@@ -388,7 +386,7 @@
                                         android:id="@+id/btnOldVehicle"
                                         style="@style/Widget.Material3.Button.OutlinedButton"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_weight="1"
                                         android:text="@string/btn_old_vehicle" />
 
@@ -396,7 +394,7 @@
                                         android:id="@+id/btnNewVehicle"
                                         style="@style/Widget.Material3.Button.OutlinedButton"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_weight="1"
                                         android:text="@string/btn_new_vehicle" />
                                 </com.google.android.material.button.MaterialButtonToggleGroup>
@@ -470,13 +468,13 @@
                                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:hint="@string/hint_vehicle_state">
+                                        android:layout_marginTop="8dp">
 
-                                        <AutoCompleteTextView
+                                        <com.google.android.material.textfield.MaterialAutoCompleteTextView
                                             android:id="@+id/actvState"
                                             android:layout_width="match_parent"
                                             android:layout_height="wrap_content"
+                                            android:hint="@string/hint_vehicle_state"
                                             android:inputType="text"
                                             android:textSize="14sp" />
                                     </com.google.android.material.textfield.TextInputLayout>
@@ -485,13 +483,13 @@
                                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
-                                        android:layout_marginTop="8dp"
-                                        android:hint="@string/hint_select_rto">
+                                        android:layout_marginTop="8dp">
 
-                                        <AutoCompleteTextView
+                                        <com.google.android.material.textfield.MaterialAutoCompleteTextView
                                             android:id="@+id/actvRto"
                                             android:layout_width="match_parent"
                                             android:layout_height="wrap_content"
+                                            android:hint="@string/hint_select_rto"
                                             android:inputType="text"
                                             android:textSize="14sp" />
                                     </com.google.android.material.textfield.TextInputLayout>
@@ -617,6 +615,7 @@
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
                                         android:inputType="textCapCharacters"
+                                        android:maxLength="30"
                                         android:singleLine="true"
                                         android:textSize="14sp" />
                                 </com.google.android.material.textfield.TextInputLayout>
@@ -625,6 +624,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="8dp"
+                                    android:baselineAligned="false"
                                     android:orientation="horizontal">
 
                                     <com.google.android.material.textfield.TextInputLayout
@@ -675,6 +675,7 @@
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
                                         android:inputType="textPersonName|textCapWords"
+                                        android:maxLength="80"
                                         android:singleLine="true"
                                         android:textSize="14sp" />
                                 </com.google.android.material.textfield.TextInputLayout>
@@ -740,11 +741,14 @@
                                     <TextView
                                         android:id="@+id/chipLogin"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_login"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_login"
                                         android:textColor="@color/vltd_idle_fg"
@@ -754,12 +758,15 @@
                                     <TextView
                                         android:id="@+id/chipPvt"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="4dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_pvt"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_pvt"
                                         android:textColor="@color/vltd_idle_fg"
@@ -769,12 +776,15 @@
                                     <TextView
                                         android:id="@+id/chipHealth"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="4dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_health"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_health"
                                         android:textColor="@color/vltd_idle_fg"
@@ -784,12 +794,15 @@
                                     <TextView
                                         android:id="@+id/chipEmrOn"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="4dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_emr_on"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_emr_on"
                                         android:textColor="@color/vltd_idle_fg"
@@ -806,11 +819,14 @@
                                     <TextView
                                         android:id="@+id/chipEmrOff"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_emr_off"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_emr_off"
                                         android:textColor="@color/vltd_idle_fg"
@@ -820,12 +836,15 @@
                                     <TextView
                                         android:id="@+id/chipEsim"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="4dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_esim"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_esim"
                                         android:textColor="@color/vltd_idle_fg"
@@ -835,12 +854,15 @@
                                     <TextView
                                         android:id="@+id/chipActvSms"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="4dp"
                                         android:layout_weight="1.2"
                                         android:background="@drawable/bg_status_chip"
                                         android:contentDescription="@string/cd_chip_actv_sms"
+                                        android:ellipsize="end"
                                         android:gravity="center"
+                                        android:maxLines="1"
+                                        android:paddingHorizontal="4dp"
                                         android:paddingVertical="6dp"
                                         android:text="@string/chip_actv_sms"
                                         android:textColor="@color/vltd_idle_fg"
@@ -877,7 +899,7 @@
                                 android:id="@+id/btnCheckStatus"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="match_parent"
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
                                 android:text="@string/btn_check_status"
@@ -887,7 +909,7 @@
                                 android:id="@+id/btnFillFinalActivation"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="match_parent"
                                 android:layout_marginStart="6dp"
                                 android:layout_weight="1"
                                 android:contentDescription="@string/cd_fill_final_activation"
@@ -976,7 +998,7 @@
                                         android:id="@+id/btnPickPdf"
                                         style="@style/Widget.Material3.Button.OutlinedButton"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:text="@string/btn_pick_pdf" />
@@ -985,7 +1007,7 @@
                                         android:id="@+id/btnOpenFilesFromReceipt"
                                         style="@style/Widget.Material3.Button.TextButton"
                                         android:layout_width="0dp"
-                                        android:layout_height="wrap_content"
+                                        android:layout_height="match_parent"
                                         android:layout_marginStart="6dp"
                                         android:layout_weight="1"
                                         android:text="@string/btn_saved_files" />
@@ -1010,7 +1032,7 @@
                                 android:id="@+id/btnDownloadReceipt"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="match_parent"
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
                                 android:text="@string/btn_download_receipt"
@@ -1020,7 +1042,7 @@
                                 android:id="@+id/btnUploadLetter"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="match_parent"
                                 android:layout_marginStart="6dp"
                                 android:layout_weight="1"
                                 android:text="@string/btn_upload_letter"
@@ -1045,7 +1067,7 @@
                     android:background="@color/vltd_browser_bar"
                     android:orientation="vertical"
                     android:paddingHorizontal="10dp"
-                    android:paddingVertical="6dp">
+                    android:paddingVertical="2dp">
 
                     <!-- Status row + STOP button -->
                     <LinearLayout
@@ -1070,12 +1092,12 @@
                             android:id="@+id/btnBrowserStop"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
+                            android:layout_height="48dp"
                             android:layout_marginStart="6dp"
                             android:contentDescription="@string/cd_stop_automation"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
+                            android:insetTop="6dp"
+                            android:insetBottom="6dp"
+                            android:minWidth="48dp"
                             android:paddingHorizontal="10dp"
                             android:text="@string/btn_stop"
                             android:textColor="@color/vltd_error"
@@ -1088,7 +1110,6 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
@@ -1096,10 +1117,10 @@
                             android:id="@+id/btnBrowserLogin"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
+                            android:layout_height="48dp"
+                            android:insetTop="6dp"
+                            android:insetBottom="6dp"
+                            android:minWidth="48dp"
                             android:paddingHorizontal="12dp"
                             android:text="@string/btn_browser_login"
                             android:textSize="12sp" />
@@ -1108,11 +1129,11 @@
                             android:id="@+id/btnBrowserReload"
                             style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
+                            android:layout_height="48dp"
                             android:layout_marginStart="4dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
+                            android:insetTop="6dp"
+                            android:insetBottom="6dp"
+                            android:minWidth="48dp"
                             android:paddingHorizontal="8dp"
                             android:text="@string/btn_browser_reload"
                             android:textSize="12sp" />
@@ -1121,12 +1142,12 @@
                             android:id="@+id/btnBrowserShot"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
+                            android:layout_height="48dp"
                             android:layout_marginStart="4dp"
                             android:contentDescription="@string/cd_browser_shot"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
+                            android:insetTop="6dp"
+                            android:insetBottom="6dp"
+                            android:minWidth="48dp"
                             android:paddingHorizontal="10dp"
                             android:text="@string/btn_browser_shot"
                             android:textSize="12sp" />
@@ -1140,11 +1161,11 @@
                             android:id="@+id/btnBackToAutomation"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="36dp"
+                            android:layout_height="48dp"
                             android:layout_marginStart="6dp"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
+                            android:insetTop="6dp"
+                            android:insetBottom="6dp"
+                            android:minWidth="48dp"
                             android:paddingHorizontal="10dp"
                             android:text="@string/btn_go_automate"
                             android:textSize="12sp" />
@@ -1278,7 +1299,7 @@
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnCheckUpdates"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_check_updates" />
@@ -1287,7 +1308,7 @@
                                     android:id="@+id/btnOpenReleases"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_github_releases" />
@@ -1378,7 +1399,7 @@
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnSaveVahanLogin"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_save_vahan_login" />
@@ -1387,7 +1408,7 @@
                                     android:id="@+id/btnClearVahanLogin"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_clear_vahan_login"
@@ -1479,7 +1500,7 @@
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnSaveGpsBullLogin"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_save_gpsbull_login" />
@@ -1488,7 +1509,7 @@
                                     android:id="@+id/btnClearGpsBullLogin"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_clear_gpsbull_login"
@@ -1604,7 +1625,7 @@
                                 <com.google.android.material.button.MaterialButton
                                     android:id="@+id/btnSaveWorkflowSettings"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_save_settings" />
@@ -1613,7 +1634,7 @@
                                     android:id="@+id/btnOpenSavedFiles"
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
+                                    android:layout_height="match_parent"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
                                     android:text="@string/btn_saved_files" />
@@ -1702,5 +1723,4 @@
             app:itemRippleColor="@color/vltd_primary_container"
             app:itemTextColor="@color/bottom_nav_tint"
             app:menu="@menu/bottom_nav_menu" />
-    </LinearLayout>
-</FrameLayout>
+</LinearLayout>

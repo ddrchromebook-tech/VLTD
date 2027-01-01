@@ -1,8 +1,14 @@
 package com.vltd.automation
 
 import com.vltd.automation.data.VahanConstants
+import com.vltd.automation.webview.AutomationEngine
+import com.vltd.automation.webview.AutomationEngine.Companion.optNonNullString
 import com.vltd.automation.webview.AutomationScripts
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +35,7 @@ class AutomationScriptsTest {
     fun allScriptGeneratorsProduceNonEmptyIifes() {
         val scripts = listOf(
             AutomationScripts.vahanAutoFillLoginJs("test_user", "P@ss\"'\\word\u2028"),
+            AutomationScripts.vahanAutoFillLoginJs("test_user", "P@ss\"'\\word\u2028", forceRefill = true),
             AutomationScripts.isVahanIdleJs(),
             AutomationScripts.installVahanResilienceHookJs(),
             AutomationScripts.recoverFromVahanAjaxErrorJs(),
@@ -54,7 +61,7 @@ class AutomationScriptsTest {
             AutomationScripts.clickViewActivationStatusJs(allowDialogRefresh = true),
             AutomationScripts.scrapeActivationStatusJs(),
             AutomationScripts.tickFinalActivationCheckboxesJs(),
-            AutomationScripts.fillFinalActivationInputsJs("Test Owner", "9999999999"),
+            AutomationScripts.fillFinalActivationInputsJs("Test Owner", "+91 99999 99999"),
             AutomationScripts.installGpsBullBackgroundRafFixJs(),
             AutomationScripts.gpsBullSelectTabJs("recent"),
             AutomationScripts.checkGpsBullStateJs(),
@@ -78,6 +85,7 @@ class AutomationScriptsTest {
             AutomationScripts.fetchReceiptPdfViaInPagePostOrBlobJs("", "GJ01XX0001", "tx_1"),
             AutomationScripts.triggerUploadFileChooserJs(),
             AutomationScripts.uploadChunkInitJs(),
+            AutomationScripts.clearUploadChunksJs(),
             AutomationScripts.uploadChunkAppendJs("JVBERi0xLjQK"),
             AutomationScripts.uploadChunkAttachJs("Fitment_Receipt_GJ01XX0001.pdf"),
             AutomationScripts.attachBase64PdfToUploadWidgetJs("JVBERi0xLjQK", "Fitment_Receipt_GJ01XX0001.pdf"),
@@ -89,6 +97,7 @@ class AutomationScriptsTest {
             val trimmed = script.trim()
             assertTrue("Script #$idx should start with IIFE", trimmed.startsWith("(function()"))
             assertTrue("Script #$idx should end with IIFE invocation", trimmed.endsWith("})();"))
+            assertFalse("Script #$idx must never use behavior:'instant' (WebView 68-108 TypeError)", trimmed.contains("behavior: 'instant'"))
             assertBalancedJsDelimiters("Script #$idx", trimmed)
         }
     }
@@ -206,13 +215,109 @@ class AutomationScriptsTest {
     fun vahanAutoFillLoginJsAssertsOriginGuardsCheckitAndFocusesCaptcha() {
         val js = AutomationScripts.vahanAutoFillLoginJs("demo_user", "P@ss\"123")
         assertTrue(js.contains("https://vahan.parivahan.gov.in"))
+        assertTrue(js.contains("welcome.xhtml"))
         assertTrue(js.contains("WRONG_ORIGIN"))
+        assertTrue(js.contains("var forceRefill = false;"))
         assertTrue(js.contains("tf_USER_ID"))
         assertTrue(js.contains("tf_PASSWORD"))
         assertTrue(js.contains("checkit"))
         assertTrue(js.contains("__vltdHashedPassValue"))
         assertTrue(js.contains("captchaId:CaptchaID"))
         assertFalse("Must never auto-click Vahan Login button", js.contains("bt_RtoLogin"))
+
+        val forced = AutomationScripts.vahanAutoFillLoginJs("demo_user", "NewP@ss", forceRefill = true)
+        assertTrue(forced.contains("var forceRefill = true;"))
+    }
+
+    @Test
+    fun receiptFetchEnforcesOriginPdfMagicAndTimeoutsAndUploadClearsChunks() {
+        val js = AutomationScripts.fetchReceiptPdfViaInPagePostOrBlobJs("", "GJ01XX0001", "tx_42")
+        assertTrue(js.contains("UNTRUSTED_POST_ORIGIN"))
+        assertTrue(js.contains("UNTRUSTED_BLOB_URL"))
+        assertTrue(js.contains("INVALID_DATA_URL"))
+        assertTrue(js.contains("data:application\\/pdf"))
+        assertTrue(js.contains("0x2D"))
+        assertTrue(js.contains("0xEF") && js.contains("0xBB") && js.contains("0xBF"))
+        assertTrue(js.contains("AbortController"))
+
+        val clearJs = AutomationScripts.clearUploadChunksJs()
+        assertTrue(clearJs.contains("window.__vltdUploadChunks = null"))
+    }
+
+    @Test
+    fun gpsBullRecentCommandAndLoginAndActivationScrapeHardening() {
+        val snapJs = AutomationScripts.gpsBullSnapshotRecentCommandsJs("860000000000001", "123456")
+        assertTrue(snapJs.contains("stripVolatileTime"))
+        assertTrue(snapJs.contains("loaded: loaded"))
+
+        val readJs = AutomationScripts.gpsBullReadNewRecentCommandStatusJs(
+            "860000000000001",
+            "123456",
+            """{"loaded":true,"matchCount":1,"whenKeys":["old|860000000000001|ACTV,123456"]}"""
+        )
+        assertTrue(readJs.contains("stripVolatileTime"))
+        assertTrue(readJs.contains("isFreshRelativeTime"))
+        assertTrue(readJs.contains("NOT\\s*OK|NOK|NACK"))
+
+        val loginJs = AutomationScripts.gpsBullAutoLoginJs("user", "pass")
+        assertTrue(loginJs.contains("passInput.form"))
+        assertTrue(loginJs.contains("userSelectors"))
+
+        val codeJs = AutomationScripts.gpsBullFillUniqueCodeJs("123456")
+        assertTrue(codeJs.contains("function isVis"))
+
+        val scrapeJs = AutomationScripts.scrapeActivationStatusJs()
+        assertTrue(scrapeJs.contains("panelVis && checks.length > 0"))
+
+        val finalInputsJs = AutomationScripts.fillFinalActivationInputsJs("Owner Name", "+91 98765 43210")
+        assertTrue("Indian +91 prefix should normalize to 10 digits", finalInputsJs.contains("\"9876543210\""))
+        assertFalse("Should not embed leading + into mobile input", finalInputsJs.contains("\"+91"))
+        assertTrue(finalInputsJs.contains("otpOnlyRe"))
+
+        val proxyJs = AutomationScripts.detectProxyErrorPageJs()
+        assertTrue(proxyJs.contains("ERR_NAME_NOT_RESOLVED"))
+        assertTrue(proxyJs.contains("ERR_INTERNET_DISCONNECTED"))
+        assertTrue(proxyJs.contains("ERR_CONNECTION_REFUSED"))
+        assertTrue(proxyJs.contains("ERR_NETWORK_CHANGED"))
+
+        val errorsJs = AutomationScripts.readVahanErrorsJs()
+        assertTrue(errorsJs.contains("unsuccessful") && errorsJs.contains("rejected"))
+    }
+
+    @Test
+    fun automationEngineJsonHelpersHandleNullsAndMalformedChecksSafely() {
+        val obj = JSONObject("""{"str":"ok","nullVal":null}""")
+        assertEquals("ok", obj.optNonNullString("str"))
+        assertEquals("", obj.optNonNullString("nullVal"))
+        assertEquals("", obj.optNonNullString("missing"))
+
+        val arr = JSONArray("""["one", null, "  ", "two"]""")
+        assertEquals(listOf("one", "two"), AutomationEngine.jsonArrayToList(arr))
+
+        val malformedActivation = """
+            {
+              "hasPanel": true,
+              "vehicleKey": "GJ01XX0001",
+              "vehicleLabel": null,
+              "imei": null,
+              "checks": [
+                "not-an-object",
+                null,
+                {"name":"E-SIM Details","passed":true,"rawPacket":null,"message":null,"timeOrValidity":"2029-01-01","fullRowText":""},
+                {"name":"Activation SMS Response","passed":false,"rawPacket":"","message":"ACTV,654321_9999999999","timeOrValidity":null,"fullRowText":""}
+              ]
+            }
+        """.trimIndent()
+        val parsed = AutomationEngine.parseActivationJson(malformedActivation)
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals("GJ01XX0001", parsed.vehicleKey)
+        assertEquals("", parsed.vehicleLabel)
+        assertEquals("", parsed.imei)
+        assertEquals(2, parsed.checks.size)
+        assertTrue(parsed.esimPassed)
+        assertEquals("2029-01-01", parsed.esimValidity)
+        assertEquals("654321", parsed.actvCode)
     }
 
     private fun assertBalancedJsDelimiters(label: String, js: String) {

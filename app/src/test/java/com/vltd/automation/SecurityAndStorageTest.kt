@@ -10,6 +10,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class SecurityAndStorageTest {
 
@@ -28,9 +30,57 @@ class SecurityAndStorageTest {
         assertFalse(UrlValidator.isTrustedVahanUrl("https://vahan.parivahan.gov.in.evil.example/"))
         assertFalse(UrlValidator.isTrustedVahanUrl("https://vahan.parivahan.gov.in@evil.example/"))
         assertFalse(UrlValidator.isTrustedVahanUrl("https://vahan.parivahan.gov.in\\evil.example/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://evil.com%2f.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://evil.com%40vahan.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://evil.com;.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://vahan.parivahan.gov.in:/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://-evil.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://a.b\u3002parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://evil.com\uFF3C.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanUrl("https://\u200B.parivahan.gov.in/"))
         assertFalse(UrlValidator.isTrustedVahanUrl("javascript:alert(1)"))
         assertFalse(UrlValidator.isTrustedVahanUrl("file:///etc/passwd"))
         assertFalse(UrlValidator.isTrustedVahanUrl("blob:https://vahan.parivahan.gov.in/abc"))
+    }
+
+    @Test
+    fun urlValidatorExactVahanLoginUploadBlobAndPdfDataHelpers() {
+        assertTrue(UrlValidator.isExactVahanOriginUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/user/retrofitment/retrofitmenthome.xhtml"))
+        assertTrue(UrlValidator.isExactVahanOriginUrl("https://vahan.parivahan.gov.in:443/vltdmaker/vahan/welcome.xhtml"))
+        assertFalse(UrlValidator.isExactVahanOriginUrl("https://report.parivahan.gov.in/pdf/receipt"))
+        assertFalse(UrlValidator.isExactVahanOriginUrl("https://vahan.parivahan.gov.in:8443/"))
+        assertFalse(UrlValidator.isExactVahanOriginUrl("http://vahan.parivahan.gov.in/"))
+
+        assertTrue(UrlValidator.isTrustedVahanLoginUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/welcome.xhtml"))
+        assertTrue(UrlValidator.isTrustedVahanLoginUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/welcome.xhtml;jsessionid=ABC123?from=home"))
+        assertFalse(UrlValidator.isTrustedVahanLoginUrl("https://report.parivahan.gov.in/vltdmaker/vahan/welcome.xhtml"))
+        assertFalse(UrlValidator.isTrustedVahanLoginUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/user/home.xhtml?next=welcome.xhtml"))
+        assertFalse(UrlValidator.isTrustedVahanLoginUrl("https://vahan.parivahan.gov.in/vltdmaker/../welcome.xhtml"))
+        assertFalse(UrlValidator.isTrustedVahanLoginUrl("https://vahan.parivahan.gov.in/vltdmaker/%2e%2e/welcome.xhtml"))
+
+        assertTrue(UrlValidator.isTrustedVahanUploadUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/user/retrofitment/uploadretrofitmentletter.xhtml"))
+        assertTrue(UrlValidator.isTrustedVahanUploadUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/user/retrofitment/uploadretrofitmentletter.xhtml;jsessionid=XYZ"))
+        assertFalse(UrlValidator.isTrustedVahanUploadUrl("https://report.parivahan.gov.in/vltdmaker/vahan/user/retrofitment/uploadretrofitmentletter.xhtml"))
+        assertFalse(UrlValidator.isTrustedVahanUploadUrl("https://vahan.parivahan.gov.in/vltdmaker/vahan/welcome.xhtml?r=uploadretrofitmentletter.xhtml"))
+        assertFalse(UrlValidator.isTrustedVahanUploadUrl("https://vahan.parivahan.gov.in/vltdmaker/../uploadretrofitmentletter.xhtml"))
+
+        assertTrue(UrlValidator.isTrustedVahanBlobUrl("blob:https://vahan.parivahan.gov.in/1234-abcd"))
+        assertTrue(UrlValidator.isTrustedVahanBlobUrl("blob:https://vahan.parivahan.gov.in:443/1234"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("blob:https://report.parivahan.gov.in/1234"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("blob:https://evil.example/1234"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("blob:null/1234"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("blob:https://vahan.parivahan.gov.in/"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("blob:https://vahan.parivahan.gov.in/../1234"))
+        assertFalse(UrlValidator.isTrustedVahanBlobUrl("https://vahan.parivahan.gov.in/1234"))
+
+        assertTrue(UrlValidator.isPdfDataUrl("data:application/pdf;base64,JVBERi0="))
+        assertTrue(UrlValidator.isPdfDataUrl("data:application/pdf;charset=utf-8;base64,JVBERi0xLjQK"))
+        assertTrue(UrlValidator.isPdfDataUrl("DATA:APPLICATION/PDF;BASE64,JVBERi0="))
+        assertFalse(UrlValidator.isPdfDataUrl("data:text/html;base64,PHNjcmlwdD4="))
+        assertFalse(UrlValidator.isPdfDataUrl("data:application/pdf,%25PDF-1.4"))
+        assertFalse(UrlValidator.isPdfDataUrl("data:application/pdf;base64,"))
+        assertFalse(UrlValidator.isPdfDataUrl("data:application/pdf;base64,***invalid***"))
+        assertFalse(UrlValidator.isPdfDataUrl("data:application/pdf;base64,JVBERi0=\n"))
     }
 
     @Test
@@ -53,6 +103,14 @@ class SecurityAndStorageTest {
         assertFalse(UrlValidator.isSafeExternalHttpsUrl("http://github.com/ddrchromebook-tech/VLTD"))
         assertFalse(UrlValidator.isSafeExternalHttpsUrl("intent://evil#Intent;end"))
         assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://user:pass@github.com/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://127.0.0.1/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://[::1]/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://localhost/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://intranet.local/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://service.internal/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://evil.com%2f/"))
+        assertFalse(UrlValidator.isSafeExternalHttpsUrl("https://github.com:/"))
 
         val base = "https://vahan.parivahan.gov.in/vltdmaker/vahan/user/report/fitmentReceipt.xhtml"
         assertEquals(
@@ -64,6 +122,14 @@ class SecurityAndStorageTest {
             UrlValidator.resolveAgainst(base, "dynamiccontent.properties.xhtml?pfdrid=1")
         )
         assertEquals(
+            "https://vahan.parivahan.gov.in/vltdmaker/vahan/user/report/fitmentReceipt.xhtml?pfdrid=2",
+            UrlValidator.resolveAgainst("$base?old=1#top", "?pfdrid=2")
+        )
+        assertEquals(
+            "https://vahan.parivahan.gov.in/vltdmaker/vahan/user/report/fitmentReceipt.xhtml?old=1#sec",
+            UrlValidator.resolveAgainst("$base?old=1", "#sec")
+        )
+        assertEquals(
             "blob:https://vahan.parivahan.gov.in/1234",
             UrlValidator.resolveAgainst(base, "blob:https://vahan.parivahan.gov.in/1234")
         )
@@ -72,6 +138,7 @@ class SecurityAndStorageTest {
             UrlValidator.resolveAgainst(base, "data:application/pdf;base64,JVBERi0=")
         )
         assertEquals("", UrlValidator.resolveAgainst(base, "https://vahan.parivahan.gov.in/\nbad"))
+        assertEquals("", UrlValidator.resolveAgainst(base, "https://vahan.parivahan.gov.in\\evil"))
     }
 
     @Test
@@ -80,19 +147,30 @@ class SecurityAndStorageTest {
         assertEquals("****", UrlValidator.maskIdentifier("123"))
         assertEquals("", UrlValidator.maskIdentifier("   "))
 
-        val rawLog = "Error fetching https://objects.githubusercontent.com/pkg.apk?sig=secret123&exp=999 " +
+        val rawLog = "Error fetching https://user:secretpass@objects.githubusercontent.com/pkg.apk?sig=secret123&exp=999 " +
+            "and https://admin:pw123@example.com/private " +
             "Bearer ghp_syntheticTokenValue123456 IMEI=860000000000001 ICCID=8991000000000000000F " +
+            "BareHexIccid 8991000000000000000A ACTV,548422,9999999999 ACTV: 654321 ACTV code=112233 ACTV SMS GREEN " +
             "Mobile=9999999999 File=Fitment_Receipt_GJ01XX0001.pdf"
         val sanitized = UrlValidator.sanitizeForLog(rawLog)
 
         assertFalse(sanitized.contains("secret123"))
+        assertFalse(sanitized.contains("secretpass"))
+        assertFalse(sanitized.contains("pw123"))
         assertFalse(sanitized.contains("ghp_syntheticTokenValue123456"))
         assertFalse(sanitized.contains("860000000000001"))
         assertFalse(sanitized.contains("8991000000000000000F"))
+        assertFalse(sanitized.contains("8991000000000000000A"))
+        assertFalse(sanitized.contains("548422"))
+        assertFalse(sanitized.contains("654321"))
+        assertFalse(sanitized.contains("112233"))
         assertFalse(sanitized.contains("9999999999"))
-        assertTrue(sanitized.contains("?[redacted]"))
+        assertTrue(sanitized.contains("https://[redacted]@objects.githubusercontent.com/pkg.apk?[redacted]"))
+        assertTrue(sanitized.contains("https://[redacted]@example.com/private"))
         assertTrue(sanitized.contains("****0001"))
         assertTrue(sanitized.contains("****000F"))
+        assertTrue(sanitized.contains("****000A"))
+        assertTrue(sanitized.contains("ACTV SMS GREEN"))
         assertTrue(sanitized.contains("Fitment_Receipt_GJ01XX0001.pdf"))
     }
 
@@ -118,6 +196,46 @@ class SecurityAndStorageTest {
         val shot2 = LocalMediaStorage.buildErrorScreenshotFileName("GJ01XX0001", "20261230_111000_001")
         assertTrue(shot1.startsWith("VLTD_Error_GJ01XX0001_20261230_111000_001_") && shot1.endsWith(".png"))
         assertNotEquals("Sequence counter should avoid filename collisions", shot1, shot2)
+    }
+
+    @Test
+    fun localMediaStorageEnforcesDirContainmentAndRejectsTmpOrNonPdfReceipts() {
+        val root = Files.createTempDirectory("vltd_storage_test_").toFile()
+        try {
+            val receiptsDir = File(root, "vltd_receipts").apply { mkdirs() }
+            val siblingDir = File(root, "other").apply { mkdirs() }
+
+            val validPdf = File(receiptsDir, "Fitment_Receipt_GJ01XX0001.pdf").apply {
+                writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+            }
+            val tmpFile = File(receiptsDir, "Fitment_Receipt_GJ01XX0001.pdf.tmp").apply {
+                writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+            }
+            val txtFile = File(receiptsDir, "notes.txt").apply {
+                writeText("not a pdf")
+            }
+            val emptyPdf = File(receiptsDir, "empty.pdf").apply {
+                writeBytes(ByteArray(0))
+            }
+            val outsidePdf = File(siblingDir, "Fitment_Receipt_GJ01XX0001.pdf").apply {
+                writeBytes("%PDF-1.4\n%%EOF".toByteArray())
+            }
+            val traversalRef = File(receiptsDir, "../other/Fitment_Receipt_GJ01XX0001.pdf")
+
+            assertTrue(LocalMediaStorage.isFileInsideDir(validPdf, receiptsDir))
+            assertFalse(LocalMediaStorage.isFileInsideDir(receiptsDir, receiptsDir))
+            assertFalse(LocalMediaStorage.isFileInsideDir(outsidePdf, receiptsDir))
+            assertFalse(LocalMediaStorage.isFileInsideDir(traversalRef, receiptsDir))
+
+            assertTrue(LocalMediaStorage.isValidReceiptFile(validPdf, receiptsDir))
+            assertFalse(LocalMediaStorage.isValidReceiptFile(tmpFile, receiptsDir))
+            assertFalse(LocalMediaStorage.isValidReceiptFile(txtFile, receiptsDir))
+            assertFalse(LocalMediaStorage.isValidReceiptFile(emptyPdf, receiptsDir))
+            assertFalse(LocalMediaStorage.isValidReceiptFile(outsidePdf, receiptsDir))
+            assertFalse(LocalMediaStorage.isValidReceiptFile(traversalRef, receiptsDir))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

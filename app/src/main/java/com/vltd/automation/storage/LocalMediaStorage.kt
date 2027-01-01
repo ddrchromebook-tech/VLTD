@@ -46,6 +46,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -116,29 +117,34 @@ class LocalMediaStorage(context: Context) {
             }
         }
 
-        return withContext(Dispatchers.IO) {
-            val pngBytes = try {
-                ByteArrayOutputStream().use { baos ->
+        return try {
+            withContext(Dispatchers.IO) {
+                val pngBytes = ByteArrayOutputStream().use { baos ->
                     bitmap.compress(Bitmap.CompressFormat.PNG, 95, baos)
                     baos.toByteArray()
                 }
-            } finally {
+                if (!bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+
+                val fileName = buildErrorScreenshotFileName(tag, timestampWithMillis())
+                val internalFile = File(errorsDir, fileName)
+                FileOutputStream(internalFile).use { it.write(pngBytes) }
+
+                val publicPath = saveImageToPictures(fileName, pngBytes)
+                SavedFileEntry(
+                    file = internalFile,
+                    displayName = fileName,
+                    category = "Error Screenshot",
+                    publicLocation = publicPath,
+                    sizeBytes = internalFile.length(),
+                    modifiedMs = internalFile.lastModified()
+                )
+            }
+        } finally {
+            if (!bitmap.isRecycled) {
                 bitmap.recycle()
             }
-
-            val fileName = buildErrorScreenshotFileName(tag, timestampWithMillis())
-            val internalFile = File(errorsDir, fileName)
-            FileOutputStream(internalFile).use { it.write(pngBytes) }
-
-            val publicPath = saveImageToPictures(fileName, pngBytes)
-            SavedFileEntry(
-                file = internalFile,
-                displayName = fileName,
-                category = "Error Screenshot",
-                publicLocation = publicPath,
-                sizeBytes = internalFile.length(),
-                modifiedMs = internalFile.lastModified()
-            )
         }
     }
 
@@ -167,30 +173,61 @@ class LocalMediaStorage(context: Context) {
         val copyW = (srcRect.width() * copyScale).toInt().coerceAtLeast(1)
         val copyH = (srcRect.height() * copyScale).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(copyW, copyH, Bitmap.Config.ARGB_8888)
-        val success = withTimeoutOrNull(PIXEL_COPY_TIMEOUT_MS) {
-            suspendCancellableCoroutine { cont ->
-                runCatching {
-                    PixelCopy.request(
-                        window,
-                        srcRect,
-                        bmp,
-                        { copyResult ->
-                            if (cont.isActive) {
-                                cont.resume(copyResult == PixelCopy.SUCCESS)
-                            }
-                        },
-                        Handler(Looper.getMainLooper())
-                    )
-                }.onFailure {
-                    if (cont.isActive) cont.resume(false)
-                }
+        val abandoned = AtomicBoolean(false)
+        val callbackDone = AtomicBoolean(false)
+        val recycled = AtomicBoolean(false)
+        fun recycleOnce() {
+            if (recycled.compareAndSet(false, true) && !bmp.isRecycled) {
+                bmp.recycle()
             }
-        } == true
+        }
+
+        val success = try {
+            withTimeoutOrNull(PIXEL_COPY_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        abandoned.set(true)
+                        if (callbackDone.get()) {
+                            recycleOnce()
+                        }
+                    }
+                    runCatching {
+                        PixelCopy.request(
+                            window,
+                            srcRect,
+                            bmp,
+                            { copyResult ->
+                                callbackDone.set(true)
+                                if (abandoned.get() || !cont.isActive) {
+                                    recycleOnce()
+                                } else {
+                                    cont.resume(copyResult == PixelCopy.SUCCESS)
+                                }
+                            },
+                            Handler(Looper.getMainLooper())
+                        )
+                    }.onFailure {
+                        callbackDone.set(true)
+                        if (cont.isActive) cont.resume(false)
+                    }
+                }
+            } == true
+        } catch (ce: CancellationException) {
+            abandoned.set(true)
+            if (callbackDone.get()) {
+                recycleOnce()
+            }
+            throw ce
+        }
 
         return if (success) {
             bmp
         } else {
-            bmp.recycle()
+            // Never recycle while RenderThread may still be copying into bmp; the listener recycles on completion.
+            abandoned.set(true)
+            if (callbackDone.get()) {
+                recycleOnce()
+            }
             null
         }
     }
@@ -374,20 +411,26 @@ class LocalMediaStorage(context: Context) {
                 setRequestProperty("Accept", "application/pdf,*/*")
             }
             activeConnection.set(conn)
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")?.trim().orEmpty()
-                activeConnection.compareAndSet(conn, null)
-                conn.disconnect()
-                if (loc.isEmpty()) error("Redirect without Location header while downloading receipt")
-                val nextUrl = UrlValidator.resolveAgainst(currentUrl, loc)
-                if (!UrlValidator.isTrustedVahanDownloadUrl(nextUrl)) {
-                    throw SecurityException("Untrusted receipt redirect target blocked.")
+            try {
+                val code = conn.responseCode
+                if (code in REDIRECT_HTTP_CODES) {
+                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                    activeConnection.compareAndSet(conn, null)
+                    conn.disconnect()
+                    if (loc.isEmpty()) error("Redirect without Location header while downloading receipt")
+                    val nextUrl = UrlValidator.resolveAgainst(currentUrl, loc)
+                    if (!UrlValidator.isTrustedVahanDownloadUrl(nextUrl)) {
+                        throw SecurityException("Untrusted receipt redirect target blocked.")
+                    }
+                    currentUrl = nextUrl
+                    redirects++
+                } else {
+                    return conn
                 }
-                currentUrl = nextUrl
-                redirects++
-            } else {
-                return conn
+            } catch (t: Throwable) {
+                activeConnection.compareAndSet(conn, null)
+                runCatching { conn.disconnect() }
+                throw t
             }
         }
         error("Too many redirects while downloading receipt")
@@ -419,7 +462,7 @@ class LocalMediaStorage(context: Context) {
         vehicleNo: String
     ): Result<SavedFileEntry> {
         return try {
-            val pdfBytes = withContext(Dispatchers.Main) {
+            val doc = withContext(Dispatchers.Main) {
                 val viewW = webView.width.takeIf { it > 0 }
                     ?: appContext.resources.displayMetrics.widthPixels.coerceAtLeast(360)
                 val density = appContext.resources.displayMetrics.density.coerceAtLeast(1f)
@@ -441,11 +484,11 @@ class LocalMediaStorage(context: Context) {
 
                 val savedScrollX = webView.scrollX
                 val savedScrollY = webView.scrollY
-                val doc = PdfDocument()
+                val pdfDoc = PdfDocument()
                 try {
                     for (p in 0 until pageCount) {
                         val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, p + 1).create()
-                        val page = doc.startPage(pageInfo)
+                        val page = pdfDoc.startPage(pageInfo)
                         val canvas = page.canvas
                         canvas.drawColor(Color.WHITE)
                         val srcTop = p * sliceHeightSrc
@@ -456,16 +499,25 @@ class LocalMediaStorage(context: Context) {
                         webView.scrollTo(0, 0)
                         webView.draw(canvas)
                         canvas.restore()
-                        doc.finishPage(page)
+                        pdfDoc.finishPage(page)
                     }
+                    pdfDoc
+                } catch (t: Throwable) {
+                    runCatching { pdfDoc.close() }
+                    throw t
+                } finally {
+                    webView.scrollTo(savedScrollX, savedScrollY)
+                }
+            }
+            val pdfBytes = try {
+                withContext(Dispatchers.IO) {
                     ByteArrayOutputStream().use { out ->
                         doc.writeTo(out)
                         out.toByteArray()
                     }
-                } finally {
-                    doc.close()
-                    webView.scrollTo(savedScrollX, savedScrollY)
                 }
+            } finally {
+                runCatching { doc.close() }
             }
             Result.success(saveReceiptPdfBytes(pdfBytes, vehicleNo))
         } catch (ce: CancellationException) {
@@ -489,15 +541,15 @@ class LocalMediaStorage(context: Context) {
 
         val fileName = buildReceiptFileName(vehicleNo)
         val internalFile = File(receiptsDir, fileName)
-        val tempFile = File(receiptsDir, "$fileName.tmp")
+        val tempFile = File.createTempFile("receipt_", ".tmp", receiptsDir)
         try {
             FileOutputStream(tempFile).use { it.write(bytes) }
-            if (internalFile.exists() && !internalFile.delete()) {
-                tempFile.copyTo(internalFile, overwrite = true)
-                tempFile.delete()
-            } else if (!tempFile.renameTo(internalFile)) {
-                tempFile.copyTo(internalFile, overwrite = true)
-                tempFile.delete()
+            synchronized(receiptWriteLock) {
+                // Atomic same-directory rename on Android ext4/f2fs without pre-deleting existing receipt
+                if (!tempFile.renameTo(internalFile)) {
+                    tempFile.copyTo(internalFile, overwrite = true)
+                    runCatching { tempFile.delete() }
+                }
             }
         } catch (t: Throwable) {
             runCatching { tempFile.delete() }
@@ -615,18 +667,11 @@ class LocalMediaStorage(context: Context) {
             Manifest.permission.WRITE_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED
 
-    private fun isFileInsideDir(file: File, dir: File): Boolean = runCatching {
-        val canonicalDir = dir.canonicalFile.path
-        val canonicalFile = file.canonicalFile.path
-        val prefix = if (canonicalDir.endsWith(File.separator)) canonicalDir else "$canonicalDir${File.separator}"
-        canonicalFile.startsWith(prefix)
-    }.getOrDefault(false)
+    private fun isFileInsideDir(file: File, dir: File): Boolean =
+        Companion.isFileInsideDir(file, dir)
 
     fun isValidReceiptFile(file: File): Boolean =
-        file.exists() &&
-            file.isFile &&
-            file.length() in 1L..MAX_PDF_BYTES &&
-            isFileInsideDir(file, receiptsDir)
+        Companion.isValidReceiptFile(file, receiptsDir)
 
     suspend fun readFileAsBase64(file: File): String = withContext(Dispatchers.IO) {
         if (!isFileInsideDir(file, receiptsDir)) {
@@ -667,6 +712,30 @@ class LocalMediaStorage(context: Context) {
                     displayName = file.name,
                     relativePath = "${Environment.DIRECTORY_PICTURES}/VLTD_Errors"
                 )
+            }
+        } else if (hasLegacyExternalWritePermission()) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val publicDir = if (inReceipts) {
+                    File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "VLTD_Receipts"
+                    )
+                } else {
+                    File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "VLTD_Errors"
+                    )
+                }
+                val externalFile = File(publicDir, file.name)
+                if (isFileInsideDir(externalFile, publicDir) && externalFile.exists() && externalFile.delete()) {
+                    MediaScannerConnection.scanFile(
+                        appContext,
+                        arrayOf(externalFile.absolutePath),
+                        null,
+                        null
+                    )
+                }
             }
         }
         return deleted
@@ -726,7 +795,24 @@ class LocalMediaStorage(context: Context) {
         private const val MAX_SCREENSHOT_DIMENSION = 2048
         private const val MAX_HTML_PDF_HEIGHT_PX = 10_000
         private const val PIXEL_COPY_TIMEOUT_MS = 3_000L
+        private val REDIRECT_HTTP_CODES = setOf(301, 302, 303, 307, 308)
+        private val receiptWriteLock = Any()
         private val screenshotSeq = AtomicInteger(0)
+
+        internal fun isFileInsideDir(file: File, dir: File): Boolean = runCatching {
+            val canonicalDir = dir.canonicalFile.path
+            val canonicalFile = file.canonicalFile.path
+            val prefix = if (canonicalDir.endsWith(File.separator)) canonicalDir else "$canonicalDir${File.separator}"
+            canonicalFile.startsWith(prefix)
+        }.getOrDefault(false)
+
+        internal fun isValidReceiptFile(file: File, receiptsDir: File): Boolean =
+            file.exists() &&
+                file.isFile &&
+                file.name.endsWith(".pdf", ignoreCase = true) &&
+                !file.name.endsWith(".tmp", ignoreCase = true) &&
+                file.length() in 1L..MAX_PDF_BYTES &&
+                isFileInsideDir(file, receiptsDir)
 
         internal fun hasPdfMagicBytes(bytes: ByteArray): Boolean {
             if (bytes.size < 5) return false

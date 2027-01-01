@@ -6,13 +6,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -22,15 +23,20 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.vltd.automation.MainActivity
 import com.vltd.automation.R
-import com.vltd.automation.data.AppPreferences
 import com.vltd.automation.network.KeepAliveOutcome
+import com.vltd.automation.network.KeepAlivePingResult
 import com.vltd.automation.network.VahanKeepAliveClient
+import com.vltd.automation.util.NetworkResilience
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +58,9 @@ data class KeepAliveSnapshot(
  */
 object VahanSessionKeepAliveState {
 
+    private val stateLock = Any()
+    private val notifyLock = Any()
+
     @Volatile
     var snapshot: KeepAliveSnapshot = KeepAliveSnapshot()
         private set
@@ -66,7 +75,8 @@ object VahanSessionKeepAliveState {
 
     fun addListener(listener: (KeepAliveSnapshot) -> Unit) {
         listeners.add(listener)
-        listener(snapshot)
+        val current = snapshot
+        runCatching { listener(current) }
     }
 
     fun removeListener(listener: (KeepAliveSnapshot) -> Unit) {
@@ -74,9 +84,13 @@ object VahanSessionKeepAliveState {
     }
 
     fun update(transform: (KeepAliveSnapshot) -> KeepAliveSnapshot) {
-        val next = transform(snapshot)
-        snapshot = next
-        listeners.forEach { runCatching { it(next) } }
+        synchronized(stateLock) {
+            snapshot = transform(snapshot)
+        }
+        synchronized(notifyLock) {
+            val latest = snapshot
+            listeners.forEach { runCatching { it(latest) } }
+        }
     }
 
     fun recordForegroundActivity() {
@@ -105,22 +119,48 @@ object VahanSessionKeepAliveState {
  * All-day Doze-resilient Foreground Service that keeps the Vahan Parivahan HttpOnly JSESSIONID
  * alive even when the user switches to WhatsApp/Camera or locks the phone screen.
  *
- * Uses ELAPSED_REALTIME_WAKEUP AlarmManager (setAndAllowWhileIdle) + a short bounded WakeLock
- * ONLY during the ~500ms HTTPS ping, plus ConnectivityManager network-recovery pings.
+ * Uses ELAPSED_REALTIME_WAKEUP AlarmManager (setAndAllowWhileIdle) targeting an internal
+ * non-exported BroadcastReceiver (zero background FGS starts on API 31-35) + a synchronously
+ * acquired bounded WakeLock + ConnectivityManager default-network recovery pings.
  */
 class VahanSessionKeepAliveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pingInFlight = AtomicBoolean(false)
     private var currentPingJob: Job? = null
+    @Volatile
+    private var destroyed: Boolean = false
+    @Volatile
+    private var stopping: Boolean = false
+    @Volatile
+    private var isForegroundActive: Boolean = false
     private var consecutiveAuthChallenges = 0
+    private var lastAuthChallengeAtMs = 0L
     private var networkCallbackRegistered = false
+    private var alarmReceiverRegistered = false
+
+    private val alarmWakeupReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (destroyed || stopping) return
+            if (intent?.action != ACTION_ALARM_WAKEUP) return
+            if (!isKeepAliveEnabledInPrefs(applicationContext)) {
+                stopKeepAliveCleanly("Keep-Alive disabled in Settings")
+                return
+            }
+            triggerPingAsync(forceEvenIfRecent = false)
+        }
+    }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            if (destroyed || stopping) return
             val snap = VahanSessionKeepAliveState.snapshot
-            val elapsed = System.currentTimeMillis() - snap.lastPingOkMs
-            if (snap.running && elapsed >= NETWORK_RECOVERY_MIN_GAP_MS) {
+            val elapsed = if (snap.lastPingOkMs > 0L) {
+                (System.currentTimeMillis() - snap.lastPingOkMs).coerceAtLeast(0L)
+            } else {
+                Long.MAX_VALUE
+            }
+            if (snap.running && (elapsed >= NETWORK_RECOVERY_MIN_GAP_MS || snap.consecutiveErrors > 0)) {
                 triggerPingAsync(forceEvenIfRecent = false)
             }
         }
@@ -128,7 +168,10 @@ class VahanSessionKeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
+        stopping = false
         ensureNotificationChannels()
+        registerAlarmReceiverSafe()
         registerNetworkCallbackSafe()
     }
 
@@ -136,28 +179,44 @@ class VahanSessionKeepAliveService : Service() {
         val action = intent?.action ?: ACTION_START
         val passedUa = intent?.getStringExtra(EXTRA_USER_AGENT)?.trim().orEmpty()
         if (passedUa.isNotEmpty()) {
-            VahanSessionKeepAliveState.cachedUserAgent = passedUa
+            persistCachedUserAgent(applicationContext, passedUa)
         }
+        val startedAsFgs = intent == null ||
+            intent.getBooleanExtra(EXTRA_STARTED_AS_FGS, action != ACTION_STOP)
 
         if (action == ACTION_STOP) {
-            stopKeepAliveCleanly("Stopped by user")
+            ensureForegroundBeforeStoppingIfNeeded(startedAsFgs)
+            stopKeepAliveCleanly("Stopped by user", startId)
             return START_NOT_STICKY
         }
 
-        val prefs = AppPreferences(applicationContext)
-        if (!prefs.keepAliveEnabled) {
-            stopKeepAliveCleanly("Keep-Alive disabled in Settings")
+        // Read plaintext flag directly from SharedPreferences — NEVER instantiate AppPreferences/Keystore on Main thread
+        if (!isKeepAliveEnabledInPrefs(applicationContext)) {
+            ensureForegroundBeforeStoppingIfNeeded(startedAsFgs)
+            stopKeepAliveCleanly("Keep-Alive disabled in Settings", startId)
             return START_NOT_STICKY
         }
 
-        val startedFg = runCatching {
-            startForegroundSafely(buildActiveNotification(VahanSessionKeepAliveState.snapshot))
+        stopping = false
+
+        val startedFg = if (isForegroundActive) {
+            updateActiveNotification()
             true
-        }.getOrDefault(false)
+        } else {
+            runCatching {
+                startForegroundSafely(buildActiveNotification(VahanSessionKeepAliveState.snapshot))
+                isForegroundActive = true
+                true
+            }.getOrDefault(false)
+        }
         if (!startedFg) {
-            stopSelf()
+            cancelScheduledWakeup()
+            VahanSessionKeepAliveState.update { it.copy(running = false) }
+            stopSelf(startId)
             return START_NOT_STICKY
         }
+
+        cancelExpiredNotification()
         VahanSessionKeepAliveState.update {
             it.copy(
                 running = true,
@@ -167,12 +226,18 @@ class VahanSessionKeepAliveService : Service() {
 
         when (action) {
             ACTION_PING_NOW -> triggerPingAsync(forceEvenIfRecent = true)
+            ACTION_SCHEDULED_PING -> triggerPingAsync(forceEvenIfRecent = false)
             else -> {
-                val elapsed = System.currentTimeMillis() - VahanSessionKeepAliveState.snapshot.lastPingOkMs
+                val snap = VahanSessionKeepAliveState.snapshot
+                val elapsed = if (snap.lastPingOkMs > 0L) {
+                    (System.currentTimeMillis() - snap.lastPingOkMs).coerceAtLeast(0L)
+                } else {
+                    Long.MAX_VALUE
+                }
                 if (elapsed >= IMMEDIATE_PING_THRESHOLD_MS) {
                     triggerPingAsync(forceEvenIfRecent = false)
                 } else {
-                    scheduleNextWakeup(NORMAL_INTERVAL_MS)
+                    scheduleNextWakeup(computeRemainingWakeupDelayMs(elapsed))
                 }
             }
         }
@@ -182,7 +247,11 @@ class VahanSessionKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        destroyed = true
+        stopping = true
+        isForegroundActive = false
         cancelScheduledWakeup()
+        unregisterAlarmReceiverSafe()
         unregisterNetworkCallbackSafe()
         currentPingJob?.cancel()
         serviceScope.cancel()
@@ -191,92 +260,155 @@ class VahanSessionKeepAliveService : Service() {
     }
 
     private fun triggerPingAsync(forceEvenIfRecent: Boolean) {
+        if (destroyed || stopping || !serviceScope.isActive) return
         if (!pingInFlight.compareAndSet(false, true)) return
 
-        currentPingJob = serviceScope.launch {
-            val wakeLock = acquireBoundedWakeLock()
-            try {
-                val prefs = AppPreferences(applicationContext)
-                if (!prefs.keepAliveEnabled) {
-                    stopKeepAliveCleanly("Keep-Alive disabled")
-                    return@launch
-                }
+        // Acquire bounded WakeLock synchronously before dispatching to IO so Doze cannot sleep in the gap
+        val wakeLock = acquireBoundedWakeLock()
+        val finished = AtomicBoolean(false)
+        fun releaseResources() {
+            if (finished.compareAndSet(false, true)) {
+                releaseWakeLockSafely(wakeLock)
+                pingInFlight.set(false)
+            }
+        }
 
-                // If foreground automation is actively hitting Vahan, session is already being refreshed
-                if (VahanSessionKeepAliveState.isAutomationBusy) {
-                    VahanSessionKeepAliveState.recordForegroundActivity()
-                    updateActiveNotification()
-                    scheduleNextWakeup(NORMAL_INTERVAL_MS)
-                    return@launch
-                }
+        try {
+            val job = serviceScope.launch {
+                try {
+                    if (destroyed || stopping || !isActive) return@launch
 
-                val now = System.currentTimeMillis()
-                val lastOk = VahanSessionKeepAliveState.snapshot.lastPingOkMs
-                if (!forceEvenIfRecent && lastOk > 0L && (now - lastOk) < MIN_PING_SPACING_MS) {
-                    scheduleNextWakeup(NORMAL_INTERVAL_MS)
-                    return@launch
-                }
+                    if (!isKeepAliveEnabledInPrefs(applicationContext)) {
+                        stopKeepAliveCleanly("Keep-Alive disabled")
+                        return@launch
+                    }
 
-                val result = VahanKeepAliveClient.ping(VahanSessionKeepAliveState.cachedUserAgent)
-                when (result.outcome) {
-                    KeepAliveOutcome.ALIVE -> {
+                    val now = System.currentTimeMillis()
+                    val snap = VahanSessionKeepAliveState.snapshot
+                    val elapsed = if (snap.lastPingOkMs > 0L) {
+                        (now - snap.lastPingOkMs).coerceAtLeast(0L)
+                    } else {
+                        Long.MAX_VALUE
+                    }
+
+                    if (consecutiveAuthChallenges > 0 &&
+                        shouldResetAuthChallenges(snap.lastPingOkMs, lastAuthChallengeAtMs, now)
+                    ) {
                         consecutiveAuthChallenges = 0
-                        val ts = System.currentTimeMillis()
-                        VahanSessionKeepAliveState.update {
-                            it.copy(
-                                running = true,
-                                sessionAlive = true,
-                                lastPingOkMs = ts,
-                                successfulPings = it.successfulPings + 1,
-                                consecutiveErrors = 0,
-                                lastDetail = result.detail
-                            )
-                        }
-                        updateActiveNotification()
-                        scheduleNextWakeup(NORMAL_INTERVAL_MS)
+                        lastAuthChallengeAtMs = 0L
                     }
 
-                    KeepAliveOutcome.TRANSIENT_ERROR -> {
-                        VahanSessionKeepAliveState.update {
-                            it.copy(
-                                running = true,
-                                consecutiveErrors = it.consecutiveErrors + 1,
-                                lastDetail = "${result.detail} — retrying soon"
-                            )
-                        }
-                        updateActiveNotification()
-                        scheduleNextWakeup(RETRY_TRANSIENT_MS)
+                    // If foreground automation is busy and Vahan was active recently, defer without
+                    // fabricating a fake lastPingOkMs (automation may be on GPSBull OTA, not Vahan)
+                    if (VahanSessionKeepAliveState.isAutomationBusy && elapsed < NORMAL_INTERVAL_MS) {
+                        scheduleNextWakeup(computeRemainingWakeupDelayMs(elapsed))
+                        return@launch
                     }
 
-                    KeepAliveOutcome.AUTH_CHALLENGE -> {
-                        consecutiveAuthChallenges++
-                        if (consecutiveAuthChallenges < 2) {
+                    if (!forceEvenIfRecent && snap.lastPingOkMs > 0L && elapsed < MIN_PING_SPACING_MS) {
+                        scheduleNextWakeup(computeRemainingWakeupDelayMs(elapsed))
+                        return@launch
+                    }
+
+                    val ua = resolveCachedUserAgent(applicationContext)
+                    val result = withTimeoutOrNull(PING_OVERALL_TIMEOUT_MS) {
+                        VahanKeepAliveClient.pingAsync(ua)
+                    } ?: KeepAlivePingResult(
+                        outcome = KeepAliveOutcome.TRANSIENT_ERROR,
+                        httpCode = 0,
+                        detail = "Keep-alive ping timed out"
+                    )
+
+                    // Prevent zombie notifications / alarm resurrection if service stopped while ping was in flight
+                    ensureActive()
+                    if (destroyed || stopping || !isKeepAliveEnabledInPrefs(applicationContext)) {
+                        return@launch
+                    }
+
+                    when (result.outcome) {
+                        KeepAliveOutcome.ALIVE -> {
+                            consecutiveAuthChallenges = 0
+                            lastAuthChallengeAtMs = 0L
+                            val ts = System.currentTimeMillis()
+                            VahanSessionKeepAliveState.update {
+                                it.copy(
+                                    running = true,
+                                    sessionAlive = true,
+                                    lastPingOkMs = ts,
+                                    successfulPings = it.successfulPings + 1,
+                                    consecutiveErrors = 0,
+                                    lastDetail = result.detail
+                                )
+                            }
+                            cancelExpiredNotification()
+                            updateActiveNotification()
+                            scheduleNextWakeup(NORMAL_INTERVAL_MS)
+                        }
+
+                        KeepAliveOutcome.TRANSIENT_ERROR -> {
                             VahanSessionKeepAliveState.update {
                                 it.copy(
                                     running = true,
                                     consecutiveErrors = it.consecutiveErrors + 1,
-                                    lastDetail = "${result.detail} — verifying..."
+                                    lastDetail = "${result.detail} — retrying soon"
                                 )
                             }
                             updateActiveNotification()
-                            scheduleNextWakeup(RETRY_AUTH_VERIFY_MS)
-                        } else {
+                            scheduleNextWakeup(RETRY_TRANSIENT_MS)
+                        }
+
+                        KeepAliveOutcome.AUTH_CHALLENGE -> {
+                            val challengeNow = System.currentTimeMillis()
+                            val currentSnap = VahanSessionKeepAliveState.snapshot
+                            if (shouldResetAuthChallenges(currentSnap.lastPingOkMs, lastAuthChallengeAtMs, challengeNow)) {
+                                consecutiveAuthChallenges = 0
+                            }
+                            consecutiveAuthChallenges++
+                            lastAuthChallengeAtMs = challengeNow
+                            if (consecutiveAuthChallenges < 2) {
+                                VahanSessionKeepAliveState.update {
+                                    it.copy(
+                                        running = true,
+                                        consecutiveErrors = it.consecutiveErrors + 1,
+                                        lastDetail = "${result.detail} — verifying..."
+                                    )
+                                }
+                                updateActiveNotification()
+                                scheduleNextWakeup(RETRY_AUTH_VERIFY_MS)
+                            } else {
+                                handleConfirmedSessionExpired(result.detail)
+                            }
+                        }
+
+                        KeepAliveOutcome.EXPIRED, KeepAliveOutcome.NO_SESSION -> {
                             handleConfirmedSessionExpired(result.detail)
                         }
                     }
-
-                    KeepAliveOutcome.EXPIRED, KeepAliveOutcome.NO_SESSION -> {
-                        handleConfirmedSessionExpired(result.detail)
-                    }
+                } finally {
+                    releaseResources()
                 }
-            } finally {
-                releaseWakeLockSafely(wakeLock)
-                pingInFlight.set(false)
+            }
+            currentPingJob = job
+            job.invokeOnCompletion { releaseResources() }
+        } catch (t: Throwable) {
+            releaseResources()
+            if (t !is CancellationException) throw t
+        }
+    }
+
+    private fun ensureForegroundBeforeStoppingIfNeeded(startedAsFgs: Boolean) {
+        if (isForegroundActive || !startedAsFgs) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                startForegroundSafely(buildActiveNotification(VahanSessionKeepAliveState.snapshot))
+                isForegroundActive = true
             }
         }
     }
 
     private fun handleConfirmedSessionExpired(detail: String) {
+        stopping = true
+        isForegroundActive = false
         cancelScheduledWakeup()
         VahanSessionKeepAliveState.markSessionExpired(detail)
         showExpiredNotification()
@@ -284,43 +416,34 @@ class VahanSessionKeepAliveService : Service() {
         stopSelf()
     }
 
-    private fun stopKeepAliveCleanly(reason: String) {
+    private fun stopKeepAliveCleanly(reason: String, startId: Int? = null) {
+        stopping = true
+        isForegroundActive = false
         cancelScheduledWakeup()
+        currentPingJob?.cancel()
         VahanSessionKeepAliveState.update {
             it.copy(running = false, lastDetail = reason)
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (startId != null) {
+            stopSelf(startId)
+        } else {
+            stopSelf()
+        }
     }
 
     private fun scheduleNextWakeup(delayMs: Long) {
+        if (destroyed || stopping) return
         val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(15_000L)
-        val pi = createPingPendingIntent()
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(MIN_WAKEUP_DELAY_MS)
+        val pi = createAlarmPendingIntent(this)
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            } else {
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            }
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
         }
     }
 
     private fun cancelScheduledWakeup() {
-        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        runCatching { am.cancel(createPingPendingIntent()) }
-    }
-
-    private fun createPingPendingIntent(): PendingIntent {
-        val intent = Intent(this, VahanSessionKeepAliveService::class.java).apply {
-            action = ACTION_PING_NOW
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, REQ_PING_ALARM, intent, flags)
-        } else {
-            PendingIntent.getService(this, REQ_PING_ALARM, intent, flags)
-        }
+        cancelScheduledWakeupFor(this)
     }
 
     private fun startForegroundSafely(notification: Notification) {
@@ -337,10 +460,16 @@ class VahanSessionKeepAliveService : Service() {
     }
 
     private fun updateActiveNotification() {
+        if (destroyed || stopping) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching {
             nm.notify(NOTIF_ID_ACTIVE, buildActiveNotification(VahanSessionKeepAliveState.snapshot))
         }
+    }
+
+    private fun cancelExpiredNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.cancel(NOTIF_ID_EXPIRED) }
     }
 
     private fun buildActiveNotification(snap: KeepAliveSnapshot): Notification {
@@ -356,6 +485,7 @@ class VahanSessionKeepAliveService : Service() {
 
         val stopIntent = Intent(this, VahanSessionKeepAliveService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_STARTED_AS_FGS, false)
         }
         val stopPi = PendingIntent.getService(
             this,
@@ -384,6 +514,7 @@ class VahanSessionKeepAliveService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPi)
             .addAction(0, "Stop", stopPi)
             .build()
@@ -433,14 +564,30 @@ class VahanSessionKeepAliveService : Service() {
         nm.createNotificationChannel(alertCh)
     }
 
+    private fun registerAlarmReceiverSafe() {
+        if (alarmReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                alarmWakeupReceiver,
+                IntentFilter(ACTION_ALARM_WAKEUP),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            alarmReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterAlarmReceiverSafe() {
+        if (!alarmReceiverRegistered) return
+        runCatching { unregisterReceiver(alarmWakeupReceiver) }
+        alarmReceiverRegistered = false
+    }
+
     private fun registerNetworkCallbackSafe() {
         if (networkCallbackRegistered) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
         runCatching {
-            cm.registerNetworkCallback(req, networkCallback)
+            cm.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         }
     }
@@ -468,9 +615,16 @@ class VahanSessionKeepAliveService : Service() {
 
     companion object {
         private const val ACTION_START = "com.vltd.automation.action.KEEP_ALIVE_START"
+        private const val ACTION_SCHEDULED_PING = "com.vltd.automation.action.KEEP_ALIVE_SCHEDULED_PING"
         private const val ACTION_PING_NOW = "com.vltd.automation.action.KEEP_ALIVE_PING"
         private const val ACTION_STOP = "com.vltd.automation.action.KEEP_ALIVE_STOP"
+        private const val ACTION_ALARM_WAKEUP = "com.vltd.automation.action.KEEP_ALIVE_ALARM_WAKEUP"
         private const val EXTRA_USER_AGENT = "extra_user_agent"
+        private const val EXTRA_STARTED_AS_FGS = "extra_started_as_fgs"
+
+        private const val PLAIN_PREFS_NAME = "vltd_app_prefs"
+        private const val KEY_KEEP_ALIVE_ENABLED = "keep_alive_enabled"
+        private const val KEY_CACHED_VAHAN_UA = "cached_vahan_ua"
 
         private const val CHANNEL_ID_ACTIVE = "vltd_session_keep_alive"
         private const val CHANNEL_ID_ALERT = "vltd_session_alerts"
@@ -485,41 +639,142 @@ class VahanSessionKeepAliveService : Service() {
         internal const val NORMAL_INTERVAL_MS = 150_000L // 2.5 minutes — safely inside Parivahan idle timeout
         private const val RETRY_TRANSIENT_MS = 45_000L   // Fast retry on 502/503/504/5G drop
         private const val RETRY_AUTH_VERIFY_MS = 15_000L // Verify once before treating 403 as expired
+        internal const val MIN_WAKEUP_DELAY_MS = 15_000L
         private const val IMMEDIATE_PING_THRESHOLD_MS = 90_000L
         private const val MIN_PING_SPACING_MS = 35_000L
         private const val NETWORK_RECOVERY_MIN_GAP_MS = 90_000L
-        private const val PING_WAKELOCK_MAX_MS = 20_000L
+        private const val PING_OVERALL_TIMEOUT_MS = 30_000L
+        private const val PING_WAKELOCK_MAX_MS = 35_000L
+        internal const val AUTH_CHALLENGE_RESET_WINDOW_MS = 300_000L // 5 minutes
+
+        internal fun computeRemainingWakeupDelayMs(
+            elapsedMs: Long,
+            intervalMs: Long = NORMAL_INTERVAL_MS
+        ): Long {
+            val safeElapsed = elapsedMs.coerceAtLeast(0L)
+            val safeInterval = intervalMs.coerceAtLeast(MIN_WAKEUP_DELAY_MS)
+            return (safeInterval - safeElapsed).coerceIn(MIN_WAKEUP_DELAY_MS, safeInterval)
+        }
+
+        internal fun shouldResetAuthChallenges(
+            lastPingOkMs: Long,
+            lastChallengeAtMs: Long,
+            nowMs: Long
+        ): Boolean {
+            if (lastChallengeAtMs <= 0L) return false
+            if (lastPingOkMs > lastChallengeAtMs) return true
+            return (nowMs - lastChallengeAtMs) > AUTH_CHALLENGE_RESET_WINDOW_MS
+        }
+
+        private fun plainPrefs(context: Context): SharedPreferences =
+            context.applicationContext.getSharedPreferences(PLAIN_PREFS_NAME, Context.MODE_PRIVATE)
+
+        private fun isKeepAliveEnabledInPrefs(context: Context): Boolean = runCatching {
+            plainPrefs(context).getBoolean(KEY_KEEP_ALIVE_ENABLED, true)
+        }.getOrDefault(true)
+
+        private fun persistCachedUserAgent(context: Context, userAgent: String) {
+            val clean = NetworkResilience.sanitizeWebViewUserAgent(userAgent)
+            if (clean.isNotBlank()) {
+                VahanSessionKeepAliveState.cachedUserAgent = clean
+                runCatching {
+                    plainPrefs(context).edit().putString(KEY_CACHED_VAHAN_UA, clean).apply()
+                }
+            }
+        }
+
+        private fun resolveCachedUserAgent(context: Context): String {
+            val inMem = VahanSessionKeepAliveState.cachedUserAgent.trim()
+            if (inMem.isNotEmpty()) return inMem
+            val persisted = runCatching {
+                plainPrefs(context).getString(KEY_CACHED_VAHAN_UA, "").orEmpty().trim()
+            }.getOrDefault("")
+            if (persisted.isNotEmpty()) {
+                VahanSessionKeepAliveState.cachedUserAgent = persisted
+            }
+            return persisted
+        }
+
+        private fun createAlarmPendingIntent(context: Context): PendingIntent {
+            val appCtx = context.applicationContext
+            val intent = Intent(ACTION_ALARM_WAKEUP).apply {
+                setPackage(appCtx.packageName)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return PendingIntent.getBroadcast(appCtx, REQ_PING_ALARM, intent, flags)
+        }
+
+        private fun cancelScheduledWakeupFor(context: Context) {
+            val appCtx = context.applicationContext
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            runCatching { am.cancel(createAlarmPendingIntent(appCtx)) }
+            // Also cancel any legacy foreground-service PendingIntent from prior versions
+            runCatching {
+                val legacyIntent = Intent(appCtx, VahanSessionKeepAliveService::class.java).apply {
+                    action = ACTION_PING_NOW
+                }
+                val noCreateFlags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                val legacyPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(appCtx, REQ_PING_ALARM, legacyIntent, noCreateFlags)
+                } else {
+                    PendingIntent.getService(appCtx, REQ_PING_ALARM, legacyIntent, noCreateFlags)
+                }
+                if (legacyPi != null) {
+                    am.cancel(legacyPi)
+                    legacyPi.cancel()
+                }
+            }
+        }
 
         fun start(context: Context, userAgent: String = "") {
             val appCtx = context.applicationContext
             if (userAgent.isNotBlank()) {
-                VahanSessionKeepAliveState.cachedUserAgent = userAgent
+                persistCachedUserAgent(appCtx, userAgent)
+            }
+            if (!isKeepAliveEnabledInPrefs(appCtx)) {
+                cancelScheduledWakeupFor(appCtx)
+                return
             }
             val intent = Intent(appCtx, VahanSessionKeepAliveService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_STARTED_AS_FGS, true)
                 if (userAgent.isNotBlank()) putExtra(EXTRA_USER_AGENT, userAgent)
             }
-            runCatching {
+            try {
                 ContextCompat.startForegroundService(appCtx, intent)
+            } catch (_: IllegalStateException) {
+                // Covers ForegroundServiceStartNotAllowedException on API 31+
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
             }
         }
 
         fun pingNow(context: Context, userAgent: String = "") {
             val appCtx = context.applicationContext
             if (userAgent.isNotBlank()) {
-                VahanSessionKeepAliveState.cachedUserAgent = userAgent
+                persistCachedUserAgent(appCtx, userAgent)
+            }
+            if (!isKeepAliveEnabledInPrefs(appCtx)) {
+                cancelScheduledWakeupFor(appCtx)
+                return
             }
             val intent = Intent(appCtx, VahanSessionKeepAliveService::class.java).apply {
                 action = ACTION_PING_NOW
+                putExtra(EXTRA_STARTED_AS_FGS, true)
                 if (userAgent.isNotBlank()) putExtra(EXTRA_USER_AGENT, userAgent)
             }
-            runCatching {
+            try {
                 ContextCompat.startForegroundService(appCtx, intent)
+            } catch (_: IllegalStateException) {
+                // Covers ForegroundServiceStartNotAllowedException on API 31+
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
             }
         }
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            cancelScheduledWakeupFor(appCtx)
             val intent = Intent(appCtx, VahanSessionKeepAliveService::class.java).apply {
                 action = ACTION_STOP
             }

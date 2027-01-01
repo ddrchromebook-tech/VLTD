@@ -51,7 +51,11 @@ class VahanConstantsTest {
 
         assertEquals("Gujarat", VahanConstants.findStateLabel("gj"))
         assertEquals("Maharashtra", VahanConstants.findStateLabel(" MH "))
+        assertEquals("Telangana", VahanConstants.findStateLabel("TG"))
+        assertEquals("Odisha", VahanConstants.findStateLabel("OR"))
+        assertEquals("Uttarakhand", VahanConstants.findStateLabel("UK"))
         assertEquals("", VahanConstants.findStateLabel("ZZ"))
+        assertEquals("", VahanConstants.findStateLabel("   "))
     }
 
     @Test

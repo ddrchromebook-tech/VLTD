@@ -2,20 +2,10 @@
 <resources>
     <!-- CGM VTMS Portal theme (slate dark toolbar + warm bronze primary + crisp neutral surfaces) -->
     <color name="vltd_toolbar">#161E27</color>
-    <color name="vltd_toolbar_subtitle">#D2B27C</color>
     <color name="vltd_primary">#8A6834</color>
-    <color name="vltd_primary_dark">#6E5227</color>
-    <color name="vltd_primary_pressed">#5D441F</color>
     <color name="vltd_primary_light">#A8834B</color>
-    <color name="vltd_panel_header">#D2B27C</color>
     <color name="vltd_on_primary">#FFFFFF</color>
     <color name="vltd_primary_container">#F3ECDF</color>
-
-    <!-- CGM gold accent tokens -->
-    <color name="vltd_accent_saffron">#D2B27C</color>
-    <color name="vltd_accent_saffron_dark">#8A6834</color>
-    <color name="vltd_accent_saffron_container">#F3ECDF</color>
-    <color name="vltd_on_saffron_container">#161E27</color>
 
     <!-- Surfaces, outlines & typography inks (exact CGM palette) -->
     <color name="vltd_surface">#F4F5F7</color>
@@ -25,7 +15,6 @@
     <color name="vltd_text">#18212B</color>
     <color name="vltd_muted">#5F6B7A</color>
     <color name="vltd_browser_bar">#ECEFF3</color>
-    <color name="vltd_link">#8A6834</color>
 
     <!-- Semantic status tokens (exact CGM palette) -->
     <color name="vltd_success">#1F8A5B</color>

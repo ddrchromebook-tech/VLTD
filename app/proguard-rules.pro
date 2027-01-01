@@ -12,10 +12,12 @@
 
 # Keep androidx.security:security-crypto (Tink AEAD/DAEAD/Keystore + shaded protobuf-lite) under R8 full mode
 -keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.KeyTemplates { *; }
 -keep class com.google.crypto.tink.aead.** { *; }
 -keep class com.google.crypto.tink.daead.** { *; }
 -keep class com.google.crypto.tink.integration.android.** { *; }
 -keep class com.google.crypto.tink.proto.** { *; }
+-keep class com.google.crypto.tink.subtle.** { *; }
 -keep class com.google.crypto.tink.shaded.protobuf.** { *; }
 -keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite {
     <fields>;

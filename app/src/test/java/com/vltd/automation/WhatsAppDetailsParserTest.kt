@@ -131,6 +131,55 @@ class WhatsAppDetailsParserTest {
     }
 
     @Test
+    fun avoidsProseFalsePositivesAndHandlesVariantsAndFilenameCap() {
+        // Header prose "Vahan - Registration" must NOT be mistaken for the serial
+        val withHeader = """
+            *Vahan - Registration*
+            Vahan Serial No: GPSB4GA000000000009
+            Device Type: Growspace *4G*
+        """.trimIndent()
+        val parsedHeader = WhatsAppDetailsParser.parseDeviceMessage(withHeader)
+        assertEquals("GPSB4GA000000000009", parsedHeader.vahanSerial)
+        assertEquals("Growspace 4G", parsedHeader.deviceType)
+
+        // Non-GPSB serial under "Vahan Serial No.:" still extracts when containing digits
+        val nonGpsb = WhatsAppDetailsParser.parseDeviceMessage("Vahan Serial No.: AB123456\nDevice Type: GPSBULL_4G")
+        assertEquals("AB123456", nonGpsb.vahanSerial)
+        assertEquals("GPSBULL_4G", nonGpsb.deviceType)
+
+        // Plain prose single-line clipboard content without digits must NOT parse as vahanSerial
+        assertEquals("", WhatsAppDetailsParser.parseDeviceMessage("Hello World").vahanSerial)
+        assertEquals("", WhatsAppDetailsParser.parseDeviceMessage("Growspace").vahanSerial)
+        assertEquals("", WhatsAppDetailsParser.parseDeviceMessage("Pending").vahanSerial)
+
+        // Space-grouped bare IMEI and ICCID should still classify cleanly
+        val spacedImei = WhatsAppDetailsParser.parseDeviceMessage("86619 20794 58343")
+        assertEquals("866192079458343", spacedImei.imei)
+        assertEquals("", spacedImei.vahanSerial)
+
+        val spacedIccid = WhatsAppDetailsParser.parseDeviceMessage("8991 0000 0000 0000 000F")
+        assertEquals("8991000000000000000F", spacedIccid.iccid)
+        assertEquals("", spacedIccid.vahanSerial)
+
+        // Hyphen-labeled direct serial paste
+        assertEquals(
+            "GPSB4GA122670567997",
+            WhatsAppDetailsParser.normalizeDirectVahanSerial("Vahan - GPSB4GA122670567997")
+        )
+
+        // ACTV underscore boundary & "ACTV code:" variant
+        assertEquals("548422", WhatsAppDetailsParser.extractActvCode("ACTV,548422_9002481874"))
+        assertEquals("123456", WhatsAppDetailsParser.extractActvCode("ACTV code: 123456"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("ACTV,5484221_9002481874"))
+        assertEquals("", WhatsAppDetailsParser.extractActvCode("ACTV code: 1234567"))
+
+        // Filename length cap prevents ENAMETOOLONG
+        val longToken = WhatsAppDetailsParser.sanitizeForFilename("A".repeat(120))
+        assertEquals(WhatsAppDetailsParser.MAX_FILENAME_TOKEN_LEN, longToken.length)
+        assertEquals(48, longToken.length)
+    }
+
+    @Test
     fun sanitizesVehicleFilenameAgainstTraversalAndSymbols() {
         assertEquals("GJ01XX0001", WhatsAppDetailsParser.sanitizeForFilename(" gj-01 xx 0001 "))
         val traversed = WhatsAppDetailsParser.sanitizeForFilename("../../etc/passwd")

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:fillViewport="true">
@@ -42,32 +41,21 @@
             android:textColor="@color/vltd_muted"
             android:textSize="13sp" />
 
-        <androidx.constraintlayout.widget.ConstraintLayout
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp">
+            android:layout_marginTop="12dp"
+            android:background="@color/vltd_surface"
+            android:orientation="vertical"
+            android:padding="10dp">
 
-            <androidx.core.widget.NestedScrollView
-                android:layout_width="0dp"
+            <TextView
+                android:id="@+id/tvUpdateDialogNotes"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@color/vltd_surface"
-                android:nestedScrollingEnabled="true"
-                android:padding="10dp"
-                app:layout_constrainedHeight="true"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintHeight_max="180dp"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent">
-
-                <TextView
-                    android:id="@+id/tvUpdateDialogNotes"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/vltd_text"
-                    android:textSize="13sp" />
-            </androidx.core.widget.NestedScrollView>
-        </androidx.constraintlayout.widget.ConstraintLayout>
+                android:textColor="@color/vltd_text"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <ProgressBar
             android:id="@+id/pbUpdateDownload"
@@ -114,4 +102,4 @@
                 android:text="@string/btn_update_now" />
         </LinearLayout>
     </LinearLayout>
-</androidx.core.widget.NestedScrollView>
+</ScrollView>

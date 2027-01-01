@@ -72,6 +72,18 @@ class CrashGuardTest {
             val handledSummary = CrashGuard.consumeCrashFile(tempDir)
             assertNotNull(handledSummary)
             assertTrue(handledSummary!!.startsWith("[HANDLED] bg"))
+
+            // Verify first "Caused by:" line beyond line 10 is preserved in summary
+            val deepTrace = buildString {
+                append("[FATAL] | 2027-01-01 17:07:41 | thread=main\n")
+                append("android.view.InflateException: Binary XML file line #61\n")
+                repeat(12) { append("    at frame$it(Test.kt:$it)\n") }
+                append("Caused by: java.lang.IllegalStateException: Bad attr\n")
+            }
+            CrashGuard.writeCrashFile(tempDir, deepTrace, overwriteHandled = true)
+            val deepSummary = CrashGuard.consumeCrashFile(tempDir)
+            assertNotNull(deepSummary)
+            assertTrue("Expected Caused by line in summary", deepSummary!!.contains("Caused by: java.lang.IllegalStateException"))
         } finally {
             tempDir.deleteRecursively()
         }

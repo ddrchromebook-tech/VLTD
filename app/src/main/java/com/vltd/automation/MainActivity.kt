@@ -3805,7 +3805,25 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private fun showUpdateAvailableDialog(info: AppUpdateInfo, token: String) {
         if (isFinishing || isDestroyed) return
 
-        val dlgBinding = DialogUpdateAvailableBinding.inflate(LayoutInflater.from(this))
+        val dlgBinding = runCatching {
+            DialogUpdateAvailableBinding.inflate(layoutInflater)
+        }.getOrElse { ex ->
+            CrashGuard.recordHandledThrowable(applicationContext, "inflateUpdateDialog", ex)
+            val fallback = MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.dialog_update_title))
+                .setMessage(
+                    "v${info.versionName} available (current v${BuildConfig.VERSION_NAME})\n" +
+                        "Source: ${info.source}\n\n" +
+                        info.changelog.trim().ifEmpty { "Bug fixes and stability updates." }
+                )
+                .setPositiveButton("Open Download") { _, _ ->
+                    openExternalUrl(info.releaseHtmlUrl)
+                }
+                .setNegativeButton(getString(R.string.btn_close), null)
+                .create()
+            trackAndShowDialog(fallback)
+            return
+        }
         dlgBinding.tvUpdateDialogTitle.text = getString(R.string.dialog_update_title)
         dlgBinding.tvUpdateDialogVersions.text =
             "v${info.versionName} available (current v${BuildConfig.VERSION_NAME})"
@@ -3978,7 +3996,14 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 return@launch
             }
             runUiIfAlive {
-                val dlgBinding = DialogFilesBinding.inflate(layoutInflater)
+                val dlgBinding = runCatching {
+                    DialogFilesBinding.inflate(layoutInflater)
+                }.getOrElse { ex ->
+                    CrashGuard.recordHandledThrowable(applicationContext, "inflateFilesDialog", ex)
+                    isSavedFilesDialogOpen = false
+                    onStatus("Could not open Saved Files dialog: ${ex.message ?: ex.javaClass.simpleName}", BannerSeverity.ERROR, false)
+                    return@runUiIfAlive
+                }
                 var currentEntries = initialEntries
 
                 val dialog = MaterialAlertDialogBuilder(this@MainActivity)

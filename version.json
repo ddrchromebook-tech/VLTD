@@ -1,8 +1,8 @@
 {
-  "versionCode": 12,
-  "versionName": "1.3.5",
-  "title": "VLTD Automation v1.3.5",
-  "changelog": "- Migrated portal URLs strictly to HTTPS https://vahan.parivahan.gov.in/vltdmaker/vahan (removed localhost cleartext exceptions, restored Secure cookie clearing & *.parivahan.gov.in allowlist)\n- Integrated AIS-140 VLTD dual-port TCP packet simulator (LGN/HEL/PVT -> :9031, EMR/SEM -> :9032) with strict skip-GREEN / push-only-RED automation, RTO GPS lookup, and Google Maps/geo: link parsing\n- Fixed PVT TCP reliability: IPv4-first DNS resolution (with Jio 5G NAT64 fallback), 10s timeout, automatic retry with backoff on ECONNREFUSED/timeouts, rapid-tap protection, and Parivahan port mismatch warnings\n- Receipt & Upload upgrades: single-page A4 Portrait (595x842 pt) PDF auto-compressed <= 80 KB (valid ISO 32000-1 binary header, no double compression), bracket-free VLTD <ID>.pdf rename, auto-select Doc Type = Fitment Letter ('R'), and 4 MB upload guard\n- Full Engine Number auto-trims to last 5 chars (maxLength raised 5 -> 30 with live preview), added CrashGuard + VltdApplication crash recovery, OOM screenshot fallback, and locale-safe casing (80/80 unit tests passing)",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.5/VLTD-Automation-v1.3.5.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.5"
+  "versionCode": 13,
+  "versionName": "1.3.6",
+  "title": "VLTD Automation v1.3.6",
+  "changelog": "- Fixed InflateException crash in Update Available dialog (dialog_update_available.xml line #61 NestedScrollView inside ConstraintLayout) by flattening to a simple ScrollView + LinearLayout with plain-dialog fallback\n- Simplified Saved Files dialog layout (removed ConstraintLayout wrapper)\n- Improved CrashGuard recovery banner: expanded alert height (maxLines 10) and included first Caused by line so root causes are immediately visible without scrolling\n- Includes all v1.3.5 features: Vahan HTTPS, AIS-140 red-only TCP simulator with IPv4-first retry, single-page A4 <= 80 KB PDF, bracket-free VLTD <ID>.pdf rename, Doc Type 'R' auto-select, and Engine Number last-5 extraction",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.6/VLTD-Automation-v1.3.6.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.6"
 }

@@ -109,10 +109,13 @@ object CrashGuard {
             val raw = runCatching { target.readText(Charsets.UTF_8) }.getOrNull().orEmpty().trim()
             runCatching { target.delete() }
             if (raw.isBlank()) return null
-            return raw.lines()
-                .take(10)
-                .joinToString("\n")
-                .take(MAX_SUMMARY_CHARS)
+            val lines = raw.lines()
+            val summaryLines = lines.take(10).toMutableList()
+            val causedBy = lines.drop(10).firstOrNull { it.trimStart().startsWith("Caused by:") }
+            if (causedBy != null) {
+                summaryLines.add(causedBy.trim())
+            }
+            return summaryLines.joinToString("\n").take(MAX_SUMMARY_CHARS)
         }
     }
 

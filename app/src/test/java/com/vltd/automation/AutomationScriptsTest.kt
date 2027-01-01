@@ -230,6 +230,21 @@ class AutomationScriptsTest {
     }
 
     @Test
+    fun selectPfOneMenuJsUsesOkReturnCodesNotSelected() {
+        val js = AutomationScripts.selectPfOneMenuJs(
+            widgetVar = "widget_doc_type",
+            selectInputId = "doc_type_input",
+            value = "R",
+            fallbackLabel = "Fitment Letter"
+        )
+        assertTrue(js.contains("return 'OK';"))
+        assertTrue(js.contains("return 'OK_ALREADY';"))
+        assertTrue(js.contains("return 'OK_FORCED';"))
+        assertTrue(js.contains("return 'OK_FALLBACK';"))
+        assertFalse("selectPfOneMenuJs must never return 'SELECTED' (callers match startsWith('OK'))", js.contains("return 'SELECTED'"))
+    }
+
+    @Test
     fun vahanResilienceAndKeepAliveScriptsHandle502WithoutTouchingCaptcha() {
         val hook = AutomationScripts.installVahanResilienceHookJs()
         assertTrue(hook.contains("jsf.ajax.addOnError"))

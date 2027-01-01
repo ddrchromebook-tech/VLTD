@@ -84,6 +84,13 @@ class CrashGuardTest {
             val deepSummary = CrashGuard.consumeCrashFile(tempDir)
             assertNotNull(deepSummary)
             assertTrue("Expected Caused by line in summary", deepSummary!!.contains("Caused by: java.lang.IllegalStateException"))
+
+            val oneLine = CrashGuard.formatSingleLineSummary(deepSummary)
+            assertFalse("Single-line summary must not contain newlines", oneLine.contains("\n"))
+            assertTrue(oneLine.contains("2027-01-01 17:07:41"))
+            assertTrue(oneLine.contains("InflateException"))
+            assertTrue(oneLine.contains("Caused by: java.lang.IllegalStateException"))
+            assertTrue(oneLine.length <= 280)
         } finally {
             tempDir.deleteRecursively()
         }

@@ -119,6 +119,22 @@ object CrashGuard {
         }
     }
 
+    internal fun formatSingleLineSummary(summary: String, maxChars: Int = 280): String {
+        val lines = summary.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return ""
+        val parts = mutableListOf<String>()
+        parts.add(lines[0])
+        val excLine = lines.getOrNull(1)
+        if (excLine != null && excLine != lines[0]) {
+            parts.add(excLine)
+        }
+        val causedBy = lines.drop(2).firstOrNull { it.startsWith("Caused by:") }
+        if (causedBy != null) {
+            parts.add(causedBy)
+        }
+        return parts.joinToString(" | ").take(maxChars.coerceAtLeast(40))
+    }
+
     internal fun formatCrashReport(
         source: String,
         threadName: String,

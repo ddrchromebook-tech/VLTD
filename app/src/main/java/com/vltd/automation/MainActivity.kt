@@ -378,7 +378,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             val lastCrash = runCatching { CrashGuard.consumeLastCrashSummary(applicationContext) }.getOrNull()
             if (!lastCrash.isNullOrBlank()) {
                 runUiIfAlive {
-                    logActivity("Previous crash recovered: ${lastCrash.lines().firstOrNull().orEmpty()}")
+                    logActivity("Previous crash recovered: ${CrashGuard.formatSingleLineSummary(lastCrash)}")
                     showPersistentAlert(
                         "Previous Crash Recovered",
                         "App closed unexpectedly last time. Your saved drafts are safe.\n\n$lastCrash",
@@ -3305,7 +3305,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun showQuickSaveVahanLoginDialog() {
-        val dlgBinding = DialogVahanLoginBinding.inflate(layoutInflater)
+        val dlgBinding = runCatching {
+            DialogVahanLoginBinding.inflate(layoutInflater)
+        }.getOrElse { ex ->
+            CrashGuard.recordHandledThrowable(applicationContext, "inflateVahanLoginDialog", ex)
+            onStatus(
+                "Could not open Vahan Login dialog: ${ex.message ?: ex.javaClass.simpleName}",
+                BannerSeverity.ERROR,
+                false
+            )
+            return
+        }
         dlgBinding.etDialogVahanUser.setText(prefs.vahanUsername)
         val dlg = MaterialAlertDialogBuilder(this)
             .setView(dlgBinding.root)

@@ -2652,21 +2652,52 @@ class AutomationEngine(
         }
 
         // Auto-select Doc Type = "R" (Fitment Letter) when present on uploadretrofitmentletter.xhtml
+        // Note: selectPfOneMenuJs returns OK / OK_ALREADY / OK_FORCED / OK_FALLBACK (never "SELECTED").
         val hasDocType = evalJs(vahanWebView, AutomationScripts.checkElementExistsJs("doc_type_input")) == "YES"
         if (hasDocType) {
-            val docStartMs = System.currentTimeMillis()
-            val docRes = evalJs(
-                vahanWebView,
-                AutomationScripts.selectPfOneMenuJs(
-                    widgetVar = "widget_doc_type",
-                    selectInputId = "doc_type_input",
-                    value = "R",
-                    fallbackLabel = "Fitment Letter"
+            var docSelected = false
+            var lastDocRes = ""
+            for (attempt in 0 until MAX_AJAX_STEP_ATTEMPTS) {
+                clearVahanAjaxError()
+                val docStartMs = System.currentTimeMillis()
+                lastDocRes = evalJs(
+                    vahanWebView,
+                    AutomationScripts.selectPfOneMenuJs(
+                        widgetVar = "widget_doc_type",
+                        selectInputId = "doc_type_input",
+                        value = "R",
+                        fallbackLabel = "Fitment Letter",
+                        forceTrigger = attempt > 0
+                    )
                 )
-            )
-            if (docRes == "SELECTED") {
-                delay(300)
-                if (!waitForVahanIdle(8_000L, sinceMs = docStartMs) && handleExpiredDuringFlow()) return false
+                if (lastDocRes.startsWith("OK")) {
+                    if (lastDocRes != "OK_ALREADY") {
+                        delay(300)
+                        if (!waitForVahanIdle(8_000L, sinceMs = docStartMs) && handleExpiredDuringFlow()) return false
+                        if (hasRecentTransientAjaxError(docStartMs)) {
+                            if (recoverIfTransientAjaxError(docStartMs, "Select Doc Type", attempt)) {
+                                continue
+                            }
+                            break
+                        }
+                    }
+                    docSelected = true
+                    break
+                }
+                if (lastDocRes == "OPTION_NOT_READY" && attempt < MAX_AJAX_STEP_ATTEMPTS - 1) {
+                    delay(350)
+                    continue
+                }
+                break
+            }
+            if (!docSelected) {
+                if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
+                listener.onStatus(
+                    "Could not auto-select Doc Type (Fitment Letter) [$lastDocRes]. Please select Doc Type on page.",
+                    BannerSeverity.WARNING,
+                    isRunning = false
+                )
+                return false
             }
         }
 
@@ -2724,6 +2755,24 @@ class AutomationEngine(
             if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
             listener.onStatus(reason, BannerSeverity.WARNING, isRunning = false)
             return false
+        }
+
+        // Re-verify Doc Type = "R" didn't reset during PDF attach (zero delay when OK_ALREADY)
+        if (hasDocType) {
+            val verifyStartMs = System.currentTimeMillis()
+            val verifyDocRes = evalJs(
+                vahanWebView,
+                AutomationScripts.selectPfOneMenuJs(
+                    widgetVar = "widget_doc_type",
+                    selectInputId = "doc_type_input",
+                    value = "R",
+                    fallbackLabel = "Fitment Letter"
+                )
+            )
+            if (verifyDocRes.startsWith("OK") && verifyDocRes != "OK_ALREADY") {
+                delay(300)
+                if (!waitForVahanIdle(8_000L, sinceMs = verifyStartMs) && handleExpiredDuringFlow()) return false
+            }
         }
 
         // Step 4: Click Upload button strictly inside #out_pnl / .ui-fileupload

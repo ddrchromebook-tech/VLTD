@@ -192,8 +192,32 @@ class SecurityAndStorageTest {
 
         assertEquals(595, LocalMediaStorage.A4_PORTRAIT_WIDTH_PT)
         assertEquals(842, LocalMediaStorage.A4_PORTRAIT_HEIGHT_PT)
-        assertEquals(4L * 1024L * 1024L, LocalMediaStorage.MAX_VAHAN_UPLOAD_BYTES)
+        assertEquals(3_848_112L, LocalMediaStorage.MAX_VAHAN_UPLOAD_BYTES)
         assertEquals(80_000, com.vltd.automation.storage.PdfSizeOptimizer.TARGET_MAX_BYTES)
+
+        // Verify viewport-mapped receipt crop math never exceeds physical WebView bounds
+        val mobileBounds = org.json.JSONObject("""{"left":2,"top":2,"right":358,"bottom":450,"vpW":360,"vpH":583}""")
+        val mobileCrop = LocalMediaStorage.computeReceiptCropRect(1080, 1749, 3.0f, mobileBounds)
+        assertEquals(6f, mobileCrop.left, 0.5f)
+        assertEquals(6f, mobileCrop.top, 0.5f)
+        assertEquals(1068f, mobileCrop.width, 1.0f)
+        assertEquals(1344f, mobileCrop.height, 1.0f)
+        assertTrue(mobileCrop.left + mobileCrop.width <= 1080f)
+        assertTrue(mobileCrop.top + mobileCrop.height <= 1749f)
+
+        // Wide overview viewport (980 CSS px on 1080px phone -> ~1.102 px/CSS px)
+        val wideBounds = org.json.JSONObject("""{"left":4,"top":4,"right":798,"bottom":1004,"vpW":980,"vpH":1588}""")
+        val wideCrop = LocalMediaStorage.computeReceiptCropRect(1080, 1750, 3.0f, wideBounds)
+        assertTrue("Wide viewport crop width must fit inside 1080px", wideCrop.left + wideCrop.width <= 1080f)
+        assertTrue("Wide viewport crop height must fit inside 1750px", wideCrop.top + wideCrop.height <= 1750f)
+        assertTrue("Wide viewport crop must capture full ~875px desktop width", wideCrop.width in 860f..890f)
+
+        // Out-of-bounds / invalid JSON falls back safely to full WebView bounds without clipping
+        val fallbackCrop = LocalMediaStorage.computeReceiptCropRect(1080, 1750, 3.0f, null)
+        assertEquals(0f, fallbackCrop.left, 0.01f)
+        assertEquals(0f, fallbackCrop.top, 0.01f)
+        assertEquals(1080f, fallbackCrop.width, 0.01f)
+        assertEquals(1750f, fallbackCrop.height, 0.01f)
         val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
         val wrappedPdf = com.vltd.automation.storage.PdfSizeOptimizer.wrapJpegInSinglePageA4Pdf(
             jpegBytes = fakeJpeg,

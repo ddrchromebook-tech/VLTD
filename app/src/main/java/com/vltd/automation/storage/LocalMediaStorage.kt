@@ -481,47 +481,26 @@ class LocalMediaStorage(context: Context) {
             }.getOrNull()
 
             val doc = withContext(Dispatchers.Main) {
-                val density = appContext.resources.displayMetrics.density.coerceAtLeast(1f)
-                @Suppress("DEPRECATION")
-                val scaleFactor = webView.scale.takeIf { it > 0.1f } ?: density
-                val fallbackW = (webView.width.takeIf { it > 0 }
-                    ?: appContext.resources.displayMetrics.widthPixels.coerceAtLeast(360))
-                val fallbackH = (webView.contentHeight * scaleFactor).toInt()
-                    .coerceAtLeast(webView.height.coerceAtLeast(640))
-                    .coerceAtMost(MAX_HTML_PDF_HEIGHT_PX)
-
-                val rawLeftCss = bounds?.optDouble("left", 0.0) ?: 0.0
-                val rawTopCss = bounds?.optDouble("top", 0.0) ?: 0.0
-                val rawRightCss = bounds?.optDouble("right", 0.0) ?: 0.0
-                val rawBottomCss = bounds?.optDouble("bottom", 0.0) ?: 0.0
-                val hasValidBounds = bounds != null &&
-                    rawRightCss - rawLeftCss >= 100.0 &&
-                    rawBottomCss - rawTopCss >= 100.0
-
-                val srcLeft = if (hasValidBounds) (rawLeftCss * scaleFactor).toFloat().coerceAtLeast(0f) else 0f
-                val srcTop = if (hasValidBounds) (rawTopCss * scaleFactor).toFloat().coerceAtLeast(0f) else 0f
-                val srcW = if (hasValidBounds) {
-                    ((rawRightCss - rawLeftCss) * scaleFactor).toFloat().coerceAtLeast(100f)
-                } else {
-                    maxOf(fallbackW.toFloat(), 794f * scaleFactor)
-                }
-                val srcH = if (hasValidBounds) {
-                    ((rawBottomCss - rawTopCss) * scaleFactor).toFloat()
-                        .coerceIn(100f, MAX_HTML_PDF_HEIGHT_PX.toFloat())
-                } else {
-                    fallbackH.toFloat()
-                }
+                val displayMetrics = appContext.resources.displayMetrics
+                val wvW = webView.width.takeIf { it > 0 } ?: displayMetrics.widthPixels.coerceAtLeast(360)
+                val wvH = webView.height.takeIf { it > 0 } ?: displayMetrics.heightPixels.coerceAtLeast(640)
+                val crop = computeReceiptCropRect(
+                    webViewWidth = wvW,
+                    webViewHeight = wvH,
+                    density = displayMetrics.density.coerceAtLeast(1f),
+                    bounds = bounds
+                )
 
                 // Exact A4 Portrait size in PDF points (210mm x 297mm = 595 x 842 pt, matching Chrome Print PDF)
                 val pageW = A4_PORTRAIT_WIDTH_PT
                 val pageH = A4_PORTRAIT_HEIGHT_PT
-                val marginX = 36f
-                val marginTop = 28f
-                val marginBottom = 28f
+                val marginX = 28f
+                val marginTop = 24f
+                val marginBottom = 24f
                 val drawW = pageW - (marginX * 2f)
                 val drawH = pageH - marginTop - marginBottom
-                val scaleToFit = minOf(drawW / srcW, drawH / srcH)
-                val renderedW = srcW * scaleToFit
+                val scaleToFit = minOf(drawW / crop.width, drawH / crop.height)
+                val renderedW = crop.width * scaleToFit
                 val offsetX = marginX + (drawW - renderedW) / 2f
                 val offsetY = marginTop
 
@@ -538,7 +517,7 @@ class LocalMediaStorage(context: Context) {
                     canvas.clipRect(marginX, marginTop, pageW - marginX, pageH - marginBottom)
                     canvas.translate(offsetX, offsetY)
                     canvas.scale(scaleToFit, scaleToFit)
-                    canvas.translate(-srcLeft, -srcTop)
+                    canvas.translate(-crop.left, -crop.top)
                     webView.draw(canvas)
                     canvas.restore()
                     pdfDoc.finishPage(page)
@@ -571,34 +550,23 @@ class LocalMediaStorage(context: Context) {
                 if (compressed.size <= PdfSizeOptimizer.TARGET_MAX_BYTES) {
                     compressed
                 } else {
-                    // Fallback: rasterize WebView directly onto an A4 Portrait bitmap and JPEG-compress <= 80 KB
+                    // Fallback: rasterize WebView directly onto an A4 Portrait bitmap using exact clamped crop
                     val directBmp = withContext(Dispatchers.Main) {
-                        val density = appContext.resources.displayMetrics.density.coerceAtLeast(1f)
-                        @Suppress("DEPRECATION")
-                        val scaleFactor = webView.scale.takeIf { it > 0.1f } ?: density
-                        val rawLeft = bounds?.optDouble("left", 0.0) ?: 0.0
-                        val rawTop = bounds?.optDouble("top", 0.0) ?: 0.0
-                        val rawRight = bounds?.optDouble("right", 0.0) ?: 0.0
-                        val rawBottom = bounds?.optDouble("bottom", 0.0) ?: 0.0
-                        val hasBounds = bounds != null && rawRight - rawLeft >= 100.0 && rawBottom - rawTop >= 100.0
-                        val srcLeft = if (hasBounds) (rawLeft * scaleFactor).toFloat().coerceAtLeast(0f) else 0f
-                        val srcTop = if (hasBounds) (rawTop * scaleFactor).toFloat().coerceAtLeast(0f) else 0f
-                        val srcW = if (hasBounds) {
-                            ((rawRight - rawLeft) * scaleFactor).toFloat().coerceAtLeast(100f)
-                        } else {
-                            maxOf(webView.width.toFloat(), 794f * scaleFactor)
-                        }
-                        val srcH = if (hasBounds) {
-                            ((rawBottom - rawTop) * scaleFactor).toFloat().coerceIn(100f, MAX_HTML_PDF_HEIGHT_PX.toFloat())
-                        } else {
-                            (webView.contentHeight * scaleFactor).coerceAtLeast(640f)
-                        }
+                        val displayMetrics = appContext.resources.displayMetrics
+                        val wvW = webView.width.takeIf { it > 0 } ?: displayMetrics.widthPixels.coerceAtLeast(360)
+                        val wvH = webView.height.takeIf { it > 0 } ?: displayMetrics.heightPixels.coerceAtLeast(640)
+                        val crop = computeReceiptCropRect(
+                            webViewWidth = wvW,
+                            webViewHeight = wvH,
+                            density = displayMetrics.density.coerceAtLeast(1f),
+                            bounds = bounds
+                        )
                         val bmpW = 1190
                         val bmpH = 1684
-                        val marginX = 72f
-                        val marginY = 56f
-                        val scaleFit = minOf((bmpW - 2f * marginX) / srcW, (bmpH - 2f * marginY) / srcH)
-                        val offsetX = marginX + ((bmpW - 2f * marginX) - (srcW * scaleFit)) / 2f
+                        val marginX = 56f
+                        val marginY = 48f
+                        val scaleFit = minOf((bmpW - 2f * marginX) / crop.width, (bmpH - 2f * marginY) / crop.height)
+                        val offsetX = marginX + ((bmpW - 2f * marginX) - (crop.width * scaleFit)) / 2f
                         val savedX = webView.scrollX
                         val savedY = webView.scrollY
                         try {
@@ -607,9 +575,10 @@ class LocalMediaStorage(context: Context) {
                             c.drawColor(Color.WHITE)
                             webView.scrollTo(0, 0)
                             c.save()
+                            c.clipRect(marginX, marginY, bmpW - marginX, bmpH - marginY)
                             c.translate(offsetX, marginY)
                             c.scale(scaleFit, scaleFit)
-                            c.translate(-srcLeft, -srcTop)
+                            c.translate(-crop.left, -crop.top)
                             runCatching { webView.draw(c) }
                             c.restore()
                             bmp
@@ -925,19 +894,76 @@ class LocalMediaStorage(context: Context) {
         return (shots + pdfs).sortedByDescending { it.modifiedMs }
     }
 
+    internal data class ReceiptCropRect(
+        val left: Float,
+        val top: Float,
+        val width: Float,
+        val height: Float
+    )
+
     companion object {
         internal const val MAX_PDF_BYTES = 15L * 1024L * 1024L
-        internal const val MAX_VAHAN_UPLOAD_BYTES = 4L * 1024L * 1024L
+        // Exact live PrimeFaces widget_uploddata1.cfg.maxFileSize on uploadretrofitmentletter.xhtml (~3.67 MiB)
+        internal const val MAX_VAHAN_UPLOAD_BYTES = 3_848_112L
         internal const val A4_PORTRAIT_WIDTH_PT = 595
         internal const val A4_PORTRAIT_HEIGHT_PT = 842
         private const val MAX_REDIRECTS = 5
         private const val MAX_DOWNLOAD_ATTEMPTS = 3
         private const val MAX_SCREENSHOT_DIMENSION = 2048
-        private const val MAX_HTML_PDF_HEIGHT_PX = 10_000
         private const val PIXEL_COPY_TIMEOUT_MS = 3_000L
         private val REDIRECT_HTTP_CODES = setOf(301, 302, 303, 307, 308)
         private val receiptWriteLock = Any()
         private val screenshotSeq = AtomicInteger(0)
+
+        /**
+         * Maps measured CSS bounding-box coordinates (`left`, `top`, `right`, `bottom`, `vpW`, `vpH`)
+         * into clamped physical WebView pixel coordinates inside `[0..webViewWidth, 0..webViewHeight]`
+         * so `WebView.draw(canvas)` never clips any edge of the scaled desktop Fitment Certificate.
+         */
+        internal fun computeReceiptCropRect(
+            webViewWidth: Int,
+            webViewHeight: Int,
+            density: Float,
+            bounds: org.json.JSONObject?
+        ): ReceiptCropRect {
+            val wvW = webViewWidth.coerceAtLeast(100)
+            val wvH = webViewHeight.coerceAtLeast(100)
+            val safeDensity = density.coerceAtLeast(1f)
+
+            val vpW = bounds?.optDouble("vpW", 0.0) ?: 0.0
+            val vpH = bounds?.optDouble("vpH", 0.0) ?: 0.0
+            val pxPerCssX = if (vpW > 50.0) (wvW.toFloat() / vpW.toFloat()) else safeDensity
+            val pxPerCssY = if (vpH > 50.0) (wvH.toFloat() / vpH.toFloat()) else pxPerCssX
+
+            val rawLeftCss = bounds?.optDouble("left", 0.0) ?: 0.0
+            val rawTopCss = bounds?.optDouble("top", 0.0) ?: 0.0
+            val rawRightCss = bounds?.optDouble("right", 0.0) ?: 0.0
+            val rawBottomCss = bounds?.optDouble("bottom", 0.0) ?: 0.0
+            val hasValidBounds = bounds != null &&
+                rawRightCss - rawLeftCss >= 40.0 &&
+                rawBottomCss - rawTopCss >= 40.0
+
+            val maxLeft = (wvW - 20).coerceAtLeast(0).toFloat()
+            val maxTop = (wvH - 20).coerceAtLeast(0).toFloat()
+            val srcLeft = if (hasValidBounds) (rawLeftCss.toFloat() * pxPerCssX).coerceIn(0f, maxLeft) else 0f
+            val srcTop = if (hasValidBounds) (rawTopCss.toFloat() * pxPerCssY).coerceIn(0f, maxTop) else 0f
+            val srcRight = if (hasValidBounds) {
+                (rawRightCss.toFloat() * pxPerCssX).coerceIn(srcLeft + 20f, wvW.toFloat())
+            } else {
+                wvW.toFloat()
+            }
+            val srcBottom = if (hasValidBounds) {
+                (rawBottomCss.toFloat() * pxPerCssY).coerceIn(srcTop + 20f, wvH.toFloat())
+            } else {
+                wvH.toFloat()
+            }
+            return ReceiptCropRect(
+                left = srcLeft,
+                top = srcTop,
+                width = (srcRight - srcLeft).coerceAtLeast(20f),
+                height = (srcBottom - srcTop).coerceAtLeast(20f)
+            )
+        }
 
         internal fun isFileInsideDir(file: File, dir: File): Boolean = runCatching {
             val canonicalDir = dir.canonicalFile.path

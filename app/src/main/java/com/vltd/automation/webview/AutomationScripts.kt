@@ -576,21 +576,28 @@ object AutomationScripts {
             }
 
             document.querySelectorAll(
-                '#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, .ui-messages-error li, ' +
-                '.ui-messages-fatal li, .ui-fileupload-content .ui-messages-error li, ' +
+                '#msg .ui-messages-error-summary, #msg .ui-messages-error-detail, ' +
+                '#lbl_msg1 .ui-messages-error-summary, #lbl_msg1 .ui-messages-error-detail, #lbl_msg1 .ui-messages-error li, ' +
+                '.ui-messages-error-summary, .ui-messages-error-detail, .ui-messages-error li, ' +
+                '.ui-messages-fatal li, .ui-fileupload-messages .ui-messages-error li, ' +
+                '.ui-fileupload-content .ui-messages-error li, ' +
                 '.ui-fileupload-content .ui-messages-error-summary, .ui-fileupload-content .ui-messages-error-detail'
             ).forEach(function(n) {
                 if (isVis(n)) pushUnique(errors, n.innerText || n.textContent);
             });
 
             document.querySelectorAll(
-                '#msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, .ui-messages-warn li'
+                '#msg .ui-messages-warn-summary, #msg .ui-messages-warn-detail, ' +
+                '#lbl_msg1 .ui-messages-warn-summary, #lbl_msg1 .ui-messages-warn-detail, #lbl_msg1 .ui-messages-warn li, ' +
+                '.ui-messages-warn-summary, .ui-messages-warn-detail, .ui-messages-warn li'
             ).forEach(function(n) {
                 if (isVis(n)) pushUnique(warnings, n.innerText || n.textContent);
             });
 
             document.querySelectorAll(
-                '#msg .ui-messages-info-summary, #msg .ui-messages-info-detail, .ui-messages-info li'
+                '#msg .ui-messages-info-summary, #msg .ui-messages-info-detail, ' +
+                '#lbl_msg1 .ui-messages-info-summary, #lbl_msg1 .ui-messages-info-detail, #lbl_msg1 .ui-messages-info li, ' +
+                '.ui-messages-info-summary, .ui-messages-info-detail, .ui-messages-info li'
             ).forEach(function(n) {
                 if (isVis(n)) pushUnique(infos, n.innerText || n.textContent);
             });
@@ -2026,22 +2033,37 @@ object AutomationScripts {
             } catch (e1) {
                 try { cmdCtrl.scrollIntoView(false); } catch (e2) {}
             }
-            try { cmdCtrl.focus(); } catch (ignore) {}
-            if (cmdCtrl.tagName === 'INPUT') {
+            // Avoid accidentally closing an already-open combobox/modal on retry
+            var alreadyExpanded = cmdCtrl.getAttribute('aria-expanded') === 'true' ||
+                !!document.querySelector('[role="listbox"]:not([style*="display: none"]), [data-combobox-dropdown]:not([style*="display: none"]), .mantine-Combobox-dropdown:not([style*="display: none"]), [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
+            if (!alreadyExpanded) {
+                try { cmdCtrl.focus(); } catch (ignore) {}
                 try {
+                    if (typeof PointerEvent === 'function') {
+                        cmdCtrl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                    }
                     cmdCtrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    if (typeof PointerEvent === 'function') {
+                        cmdCtrl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+                    }
+                    cmdCtrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
                 } catch (ignore) {}
+                cmdCtrl.click();
+                if (cmdCtrl.tagName === 'INPUT') {
+                    try {
+                        cmdCtrl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+                    } catch (ignore) {}
+                }
             }
-            cmdCtrl.click();
             return 'OPENED_CMD_SET';
         })();
     """.trimIndent()
 
     /**
-     * Scrolls to & clicks an option inside EITHER a Desktop Mantine [role="listbox"] (scrollable
-     * ScrollArea) OR a Mobile Mantine Full-Screen Modal / Bottom Drawer ([role="dialog"],
-     * [data-modal-content], [data-drawer-content]). Waits past GPSBull's 450ms Td() pointer-events
-     * tap-guard and uses the modal search box as fallback if needed.
+     * Scrolls to & clicks an option inside Desktop Mantine [role="listbox"] / Combobox / Select /
+     * Popover dropdowns, Mobile Mantine Modals / Drawers / Portals, or inline scrollable lists.
+     * Tolerates transitioning opacity: 0 on background WebViews, waits past GPSBull's Td()
+     * pointer-events tap-guard, auto-scrolls ScrollArea viewports, and falls back to modal Search.
      */
     fun gpsBullClickListboxOptionJs(
         optionValue: String,
@@ -2050,32 +2072,33 @@ object AutomationScripts {
         dialogHint: String = ""
     ): String = """
         (function() {
-            function isVisBox(el) {
+            function isNotHidden(el) {
                 if (!el) return false;
                 var st = window.getComputedStyle(el);
                 if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
-                if (parseFloat(st.opacity || '1') <= 0.01) return false;
+                if (el.getAttribute('aria-hidden') === 'true') return false;
+                return true;
+            }
+            function isContainerOpen(el) {
+                if (!isNotHidden(el)) return false;
                 if (document.documentElement.clientWidth === 0) return true;
                 var r = el.getBoundingClientRect();
-                return r.width > 0 && r.height > 0;
-            }
-            function isOptionNotHidden(el) {
-                if (!el) return false;
-                var st = window.getComputedStyle(el);
-                return !!st && st.display !== 'none' && st.visibility !== 'hidden';
+                return (r.width > 0 && r.height > 0) || (el.scrollHeight > 0 && el.scrollWidth > 0);
             }
             function matchesText(txtLower, t1, t2) {
                 if (!txtLower) return false;
                 if (t1 && (txtLower === t1 ||
                     txtLower.indexOf(t1 + ' ') === 0 ||
                     txtLower.indexOf(t1 + '\u00b7') === 0 ||
-                    txtLower.indexOf(t1 + ' \u00b7') === 0)) {
+                    txtLower.indexOf(t1 + ' \u00b7') === 0 ||
+                    txtLower.indexOf(t1) !== -1)) {
                     return true;
                 }
                 if (t2 && (txtLower === t2 ||
                     txtLower.indexOf(t2 + ' ') === 0 ||
                     txtLower.indexOf(t2 + '\u00b7') === 0 ||
-                    txtLower.indexOf(t2 + ' \u00b7') === 0)) {
+                    txtLower.indexOf(t2 + ' \u00b7') === 0 ||
+                    txtLower.indexOf(t2) !== -1)) {
                     return true;
                 }
                 return false;
@@ -2102,23 +2125,39 @@ object AutomationScripts {
                     try { el.scrollIntoView(false); } catch (e2) {}
                 }
             }
+            function fireClick(el) {
+                scrollOptionIntoView(el);
+                try {
+                    if (typeof PointerEvent === 'function') {
+                        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                    }
+                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    if (typeof PointerEvent === 'function') {
+                        el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+                    }
+                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                } catch (ignore) {}
+                el.click();
+            }
 
             var targetVal = ${q(optionValue.trim())};
             var targetTxt = ${q(optionText.trim().lowercase(Locale.ROOT))};
             var altTxt = ${q(altText.trim().lowercase(Locale.ROOT))};
             var dlgHint = ${q(dialogHint.trim().lowercase(Locale.ROOT))};
 
-            // 1. Desktop Mantine [role="listbox"] (scrollable ScrollArea.Autosize)
-            var listboxes = document.querySelectorAll('[role="listbox"]');
+            // 1. Desktop & Mantine v7 Combobox / Select / Popover / Listbox dropdowns
+            var lbSelectors = '[role="listbox"], [data-combobox-dropdown], .mantine-Combobox-dropdown, .mantine-Select-dropdown, .mantine-Popover-dropdown';
+            var listboxes = document.querySelectorAll(lbSelectors);
             var visibleCount = 0;
+            var scrollableAreas = [];
             for (var lbIdx = 0; lbIdx < listboxes.length; lbIdx++) {
                 var lb = listboxes[lbIdx];
-                if (!isVisBox(lb)) continue;
+                if (!isContainerOpen(lb)) continue;
                 visibleCount++;
-                var opts = lb.querySelectorAll('[role="option"]');
+                var opts = lb.querySelectorAll('[role="option"], [data-combobox-option], .mantine-Combobox-option, .mantine-Select-option, [role="menuitem"], button');
                 for (var i = 0; i < opts.length; i++) {
                     var opt = opts[i];
-                    if (!isOptionNotHidden(opt)) continue;
+                    if (opt.disabled || !isNotHidden(opt)) continue;
                     var val = (opt.getAttribute('value') || opt.getAttribute('data-value') || '').trim();
                     var txtLower = (opt.innerText || opt.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
                     if ((targetVal && val === targetVal) || matchesText(txtLower, targetTxt, altTxt)) {
@@ -2129,23 +2168,21 @@ object AutomationScripts {
                             } catch (ignore) {}
                             return 'ALREADY_SELECTED';
                         }
-                        scrollOptionIntoView(opt);
-                        try {
-                            opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-                        } catch (ignore) {}
-                        opt.click();
+                        fireClick(opt);
                         return 'SELECTED';
                     }
                 }
+                var vp = lb.querySelector('.mantine-ScrollArea-viewport') || lb;
+                if (vp && vp.scrollHeight > vp.clientHeight + 4) scrollableAreas.push(vp);
             }
 
-            // 2. Mobile Mantine Full-Screen Modal (et/xx) & Bottom Drawer (Ct/bx) picker (ei component)
+            // 2. Mobile Mantine Full-Screen Modal & Bottom Drawer & Portal pickers
             var rawDialogs = Array.from(document.querySelectorAll(
-                '[role="dialog"], [data-modal-content], [data-drawer-content], .mantine-Drawer-content, .mantine-Modal-content'
+                '[role="dialog"], [data-modal-content], [data-drawer-content], .mantine-Drawer-content, .mantine-Modal-content, [data-portal] [role="presentation"]'
             ));
             var uniqueDialogs = [];
             for (var rIdx = 0; rIdx < rawDialogs.length; rIdx++) {
-                if (uniqueDialogs.indexOf(rawDialogs[rIdx]) === -1 && isVisBox(rawDialogs[rIdx])) {
+                if (uniqueDialogs.indexOf(rawDialogs[rIdx]) === -1 && isContainerOpen(rawDialogs[rIdx])) {
                     uniqueDialogs.push(rawDialogs[rIdx]);
                 }
             }
@@ -2164,33 +2201,51 @@ object AutomationScripts {
             for (var dIdx = 0; dIdx < uniqueDialogs.length; dIdx++) {
                 var dlg = uniqueDialogs[dIdx];
                 visibleCount++;
-                var items = dlg.querySelectorAll('button, [role="button"], [role="option"], .mantine-UnstyledButton-root');
+                var items = dlg.querySelectorAll(
+                    '[role="option"], [data-combobox-option], .mantine-Combobox-option, .mantine-Select-option, ' +
+                    'button, [role="button"], .mantine-UnstyledButton-root, [role="menuitem"], li'
+                );
                 for (var j = 0; j < items.length; j++) {
                     var it = items[j];
-                    if (it.disabled || !isOptionNotHidden(it)) continue;
+                    if (it.disabled || !isNotHidden(it)) continue;
+                    var itVal = (it.getAttribute('value') || it.getAttribute('data-value') || '').trim();
                     var itTxt = (it.innerText || it.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
                     if (!itTxt || itTxt === 'back' || itTxt === 'close') continue;
-                    if (matchesText(itTxt, targetTxt, altTxt) ||
-                        (targetTxt && itTxt.indexOf(targetTxt) !== -1 && itTxt.length <= targetTxt.length + 24)) {
+                    if ((targetVal && itVal === targetVal) ||
+                        (matchesText(itTxt, targetTxt, altTxt) && itTxt.length <= Math.max(targetTxt.length, altTxt.length) + 48)) {
                         var itStyle = window.getComputedStyle(it);
                         if (itStyle && itStyle.pointerEvents === 'none') {
                             sawAnimating = true;
                             continue;
                         }
-                        scrollOptionIntoView(it);
-                        it.click();
+                        fireClick(it);
                         return 'SELECTED';
                     }
                 }
                 if (!searchInputToUse) {
-                    var si = dlg.querySelector('input[aria-label*="Search" i], input[placeholder*="Search" i]');
-                    if (si && isVisBox(si)) searchInputToUse = si;
+                    var si = dlg.querySelector('input[aria-label*="Search" i], input[placeholder*="Search" i], input[type="search"]');
+                    if (si && isNotHidden(si)) searchInputToUse = si;
                 }
+                var dvp = dlg.querySelector('.mantine-ScrollArea-viewport, .mantine-Modal-body, .mantine-Drawer-body') || dlg;
+                if (dvp && dvp.scrollHeight > dvp.clientHeight + 4) scrollableAreas.push(dvp);
             }
 
             if (sawAnimating) return 'ANIMATING';
 
-            // Mobile searchable modal fallback: type optionText into Search box so list filters down
+            // 3. Direct portal/document option scan (handles custom Mantine portals or inline scrollable lists)
+            var looseOpts = document.querySelectorAll('[data-combobox-option], [role="option"], .mantine-Combobox-option, .mantine-Select-option');
+            for (var k = 0; k < looseOpts.length; k++) {
+                var lo = looseOpts[k];
+                if (lo.disabled || !isNotHidden(lo)) continue;
+                var loVal = (lo.getAttribute('value') || lo.getAttribute('data-value') || '').trim();
+                var loTxt = (lo.innerText || lo.textContent || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                if ((targetVal && loVal === targetVal) || matchesText(loTxt, targetTxt, altTxt)) {
+                    fireClick(lo);
+                    return 'SELECTED';
+                }
+            }
+
+            // 4. Mobile searchable modal fallback: type optionText into Search box so list filters down
             if (searchInputToUse && targetTxt) {
                 var curSearch = (searchInputToUse.value || '').trim().toLowerCase();
                 if (curSearch !== targetTxt) {
@@ -2199,6 +2254,16 @@ object AutomationScripts {
                     searchInputToUse.dispatchEvent(new Event('input', { bubbles: true }));
                     searchInputToUse.dispatchEvent(new Event('change', { bubbles: true }));
                     return 'FILTERED';
+                }
+            }
+
+            // 5. Incremental scroll inside open ScrollArea / modal list for virtualized / below-the-fold options
+            for (var sIdx = 0; sIdx < scrollableAreas.length; sIdx++) {
+                var area = scrollableAreas[sIdx];
+                var maxScroll = area.scrollHeight - area.clientHeight;
+                if (area.scrollTop < maxScroll - 4) {
+                    area.scrollTop = Math.min(maxScroll, area.scrollTop + 260);
+                    return 'SCROLLED';
                 }
             }
 
@@ -2260,13 +2325,27 @@ object AutomationScripts {
             } catch (e1) {
                 try { stateCtrl.scrollIntoView(false); } catch (e2) {}
             }
-            try { stateCtrl.focus(); } catch (ignore) {}
-            if (stateCtrl.tagName === 'INPUT') {
+            var alreadyExpanded = stateCtrl.getAttribute('aria-expanded') === 'true' ||
+                !!document.querySelector('[role="listbox"]:not([style*="display: none"]), [data-combobox-dropdown]:not([style*="display: none"]), .mantine-Combobox-dropdown:not([style*="display: none"]), [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
+            if (!alreadyExpanded) {
+                try { stateCtrl.focus(); } catch (ignore) {}
                 try {
+                    if (typeof PointerEvent === 'function') {
+                        stateCtrl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                    }
                     stateCtrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    if (typeof PointerEvent === 'function') {
+                        stateCtrl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+                    }
+                    stateCtrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
                 } catch (ignore) {}
+                stateCtrl.click();
+                if (stateCtrl.tagName === 'INPUT') {
+                    try {
+                        stateCtrl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+                    } catch (ignore) {}
+                }
             }
-            stateCtrl.click();
             return 'OPENED_STATE';
         })();
     """.trimIndent()
@@ -2686,80 +2765,193 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Temporarily formats the receipt page to match Chrome's single-page A4 Portrait print view
-     * (~794px CSS width, black text/borders, 16px body font, navbar & Print/Back buttons hidden,
-     * QR code canvas preserved). Restores the original viewport & styles afterwards.
+     * Temporarily formats the receipt page at full desktop A4 width (794px), snapshots QR <canvas>
+     * elements into crisp <img> tags so Android WebView.draw() never drops canvas layers, and
+     * CSS-scales the complete certificate cleanly inside the WebView's actual viewport
+     * (window.innerWidth x window.innerHeight) so ZERO edges are ever clipped on mobile!
+     * Restores all original styles & canvas elements when hideChrome = false.
      */
     fun toggleReceiptPrintCssJs(hideChrome: Boolean): String = """
         (function() {
-            var id = 'vltd-receipt-print-clean';
-            var existing = document.getElementById(id);
-            var vpMeta = document.querySelector('meta[name="viewport"]');
+            var styleId = 'vltd-receipt-print-clean';
+            var backdropId = 'vltd-receipt-print-backdrop';
+            var existing = document.getElementById(styleId);
+            var backdrop = document.getElementById(backdropId);
+            var container = document.querySelector('.container') ||
+                document.querySelector('.ui-grid') ||
+                document.body;
+
             if (${if (hideChrome) "true" else "false"}) {
-                if (vpMeta && typeof window.__vltdSavedViewport !== 'string') {
-                    window.__vltdSavedViewport = vpMeta.getAttribute('content') || '';
-                    vpMeta.setAttribute('content', 'width=794, initial-scale=1.0');
+                if (!backdrop && document.body) {
+                    backdrop = document.createElement('div');
+                    backdrop.id = backdropId;
+                    backdrop.setAttribute('style', 'position:fixed;inset:0;background:#ffffff;z-index:2147482998;pointer-events:none;');
+                    document.body.appendChild(backdrop);
                 }
+
+                // Snapshot QR <canvas> into crisp <img> so PdfDocument/WebView.draw() always renders it
+                try {
+                    var canvases = (container || document).querySelectorAll('canvas');
+                    for (var c = 0; c < canvases.length; c++) {
+                        var cv = canvases[c];
+                        if (cv.getAttribute('data-vltd-qr-snap') === '1') continue;
+                        var dataUrl = cv.toDataURL('image/png');
+                        if (dataUrl && dataUrl.indexOf('data:image/png') === 0) {
+                            var img = document.createElement('img');
+                            img.className = 'vltd-qr-snapshot';
+                            img.src = dataUrl;
+                            img.width = cv.width || 100;
+                            img.height = cv.height || 100;
+                            img.setAttribute('style', 'display:inline-block !important;width:' + (cv.width || 100) + 'px !important;height:' + (cv.height || 100) + 'px !important;visibility:visible !important;');
+                            cv.setAttribute('data-vltd-qr-snap', '1');
+                            cv.setAttribute('data-vltd-prev-display', cv.style.display || '');
+                            cv.style.setProperty('display', 'none', 'important');
+                            if (cv.parentNode) cv.parentNode.insertBefore(img, cv.nextSibling);
+                        }
+                    }
+                } catch (ignore) {}
+
                 if (!existing) {
                     var st = document.createElement('style');
-                    st.id = id;
+                    st.id = styleId;
                     st.textContent =
-                        'html, body { background: #fff !important; color: #000 !important; width: 794px !important; min-width: 794px !important; max-width: none !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; } ' +
-                        '.container { width: 760px !important; max-width: 760px !important; margin: 0 auto !important; padding: 8px 14px !important; } ' +
-                        '.ui-grid, .ui-grid-responsive { width: 732px !important; max-width: none !important; } ' +
-                        '.navbar, .ui-menubar, .printbutton-display-none, #j_idt75, #j_idt76, button, input[type="button"], input[type="submit"], .no-print { display: none !important; } ' +
-                        '* { color: #000 !important; border-color: #000 !important; background: transparent !important; box-shadow: none !important; text-shadow: none !important; font-size: 16px !important; } ' +
-                        '.header-main { font-size: 22px !important; border-bottom: 1px solid #000 !important; margin: 0 auto 10px !important; } ' +
-                        'h3 { font-size: 18px !important; } ' +
-                        '.ui-widget-content { border-color: #000 !important; } ' +
-                        'canvas { display: inline-block !important; visibility: visible !important; }';
+                        'html, body { background: #fff !important; color: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; } ' +
+                        '.navbar, .ui-menubar, .printbutton-display-none, #j_idt75, #j_idt76, button, input[type="button"], input[type="submit"], .no-print, .ui-blockui, #ajaxStatusPanel { display: none !important; } ' +
+                        '.container { width: 794px !important; min-width: 794px !important; max-width: none !important; padding: 14px 20px !important; box-sizing: border-box !important; background: #fff !important; } ' +
+                        '.container .ui-grid, .container .ui-grid-responsive, .container .datatable-panel, .container .table-width-four { width: 100% !important; max-width: none !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-row, .container .ui-panelgrid .ui-grid-row { display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; width: 100% !important; } ' +
+                        '.container .ui-grid-responsive [class*="ui-grid-col-"] { float: none !important; box-sizing: border-box !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-1 { width: 8.3333% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-2 { width: 16.6667% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-3 { width: 25% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-4 { width: 33.3333% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-5 { width: 41.6667% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-6 { width: 50% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-7 { width: 58.3333% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-8 { width: 66.6667% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-9 { width: 75% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-10 { width: 83.3333% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-11 { width: 91.6667% !important; } ' +
+                        '.container .ui-grid-responsive .ui-grid-col-12 { width: 100% !important; } ' +
+                        '.container * { color: #000 !important; border-color: #000 !important; box-shadow: none !important; text-shadow: none !important; font-size: 14.5px !important; line-height: 1.42 !important; } ' +
+                        '.container .header-main { font-size: 21px !important; line-height: 1.25 !important; border-bottom: 1.5px solid #000 !important; margin: 0 auto 8px !important; padding-bottom: 4px !important; } ' +
+                        '.container h3 { font-size: 15.5px !important; margin: 4px 0 10px !important; } ' +
+                        '.container .ui-widget-content { border-color: #000 !important; background: #fff !important; } ' +
+                        '.container .vltd-qr-snapshot, .container img { display: inline-block !important; visibility: visible !important; }';
                     (document.head || document.documentElement).appendChild(st);
                 }
+
+                if (!window.__vltdSavedScroll) {
+                    window.__vltdSavedScroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
+                }
+                try { window.scrollTo(0, 0); } catch (ignore) {}
+
+                // Scale the complete 794px desktop certificate to fit 100% inside the visible WebView viewport
+                if (container) {
+                    if (!container.hasAttribute('data-vltd-prev-style')) {
+                        container.setAttribute('data-vltd-prev-style', container.getAttribute('style') || '');
+                    }
+                    container.style.setProperty('position', 'fixed', 'important');
+                    container.style.setProperty('left', '0px', 'important');
+                    container.style.setProperty('top', '0px', 'important');
+                    container.style.setProperty('margin', '0', 'important');
+                    container.style.setProperty('width', '794px', 'important');
+                    container.style.setProperty('max-width', 'none', 'important');
+                    container.style.setProperty('transform', 'none', 'important');
+                    container.style.setProperty('z-index', '2147482999', 'important');
+
+                    // Force synchronous layout at full 794px desktop width before computing fit scale
+                    var rawW = Math.max(container.scrollWidth || 0, container.offsetWidth || 0, 794);
+                    var rawH = Math.max(container.scrollHeight || 0, container.offsetHeight || 0, 420);
+                    var iw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 360;
+                    var ih = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 500;
+                    var vvW = (window.visualViewport && window.visualViewport.width > 50) ? window.visualViewport.width : iw;
+                    var vvH = (window.visualViewport && window.visualViewport.height > 50) ? window.visualViewport.height : ih;
+                    var vpW = Math.max(Math.min(iw, vvW), 200);
+                    var vpH = Math.max(Math.min(ih, vvH), 240);
+                    var pad = 4;
+                    var fitScale = Math.min((vpW - pad * 2) / rawW, (vpH - pad * 2) / rawH, 1.0);
+                    if (!isFinite(fitScale) || fitScale <= 0.05) fitScale = 0.4;
+
+                    container.style.setProperty('left', pad + 'px', 'important');
+                    container.style.setProperty('top', pad + 'px', 'important');
+                    container.style.setProperty('width', rawW + 'px', 'important');
+                    container.style.setProperty('transform-origin', '0 0', 'important');
+                    container.style.setProperty('transform', 'scale(' + fitScale + ')', 'important');
+                    void container.offsetHeight;
+                    window.__vltdPrintFit = { rawW: rawW, rawH: rawH, vpW: vpW, vpH: vpH, fitScale: fitScale };
+                }
             } else {
-                if (existing && existing.parentNode) {
-                    existing.parentNode.removeChild(existing);
+                if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+                if (backdrop && backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+                if (container && container.hasAttribute('data-vltd-prev-style')) {
+                    var prev = container.getAttribute('data-vltd-prev-style') || '';
+                    if (prev) container.setAttribute('style', prev);
+                    else container.removeAttribute('style');
+                    container.removeAttribute('data-vltd-prev-style');
                 }
-                if (vpMeta && typeof window.__vltdSavedViewport === 'string') {
-                    vpMeta.setAttribute('content', window.__vltdSavedViewport);
-                    delete window.__vltdSavedViewport;
+                try {
+                    document.querySelectorAll('img.vltd-qr-snapshot').forEach(function(img) {
+                        if (img.parentNode) img.parentNode.removeChild(img);
+                    });
+                    document.querySelectorAll('canvas[data-vltd-qr-snap="1"]').forEach(function(cv) {
+                        var pd = cv.getAttribute('data-vltd-prev-display') || '';
+                        if (pd) cv.style.display = pd;
+                        else cv.style.removeProperty('display');
+                        cv.removeAttribute('data-vltd-prev-display');
+                        cv.removeAttribute('data-vltd-qr-snap');
+                    });
+                } catch (ignore) {}
+                if (window.__vltdSavedScroll) {
+                    try { window.scrollTo(window.__vltdSavedScroll.x || 0, window.__vltdSavedScroll.y || 0); } catch (ignore) {}
+                    delete window.__vltdSavedScroll;
                 }
+                delete window.__vltdPrintFit;
             }
             return 'OK';
         })();
     """.trimIndent()
 
     /**
-     * Measures the rendered A4 Portrait print certificate bounding box (in CSS pixels relative to
-     * document origin) so single-page PDF capture matches Chrome Print -> Save as PDF cleanly.
+     * Measures the scaled receipt container bounding box inside the WebView viewport (in CSS px)
+     * plus visible viewport dimensions and any detected chassis/registration ID for filename fallback.
      */
     fun measureDesktopReceiptJs(): String = """
         (function() {
-            var target = document.querySelector('.container .ui-grid') ||
-                document.querySelector('.container') ||
+            var target = document.querySelector('.container') ||
+                document.querySelector('.ui-grid') ||
                 document.body;
+            var iw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 360;
+            var ih = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 500;
+            var vvW = (window.visualViewport && window.visualViewport.width > 50) ? window.visualViewport.width : iw;
+            var vvH = (window.visualViewport && window.visualViewport.height > 50) ? window.visualViewport.height : ih;
+            var vpW = Math.max(Math.min(iw, vvW), 200);
+            var vpH = Math.max(Math.min(ih, vvH), 240);
+            var dpr = window.devicePixelRatio || 1;
             var r = target ? target.getBoundingClientRect() : null;
-            var sx = window.scrollX || window.pageXOffset || 0;
-            var sy = window.scrollY || window.pageYOffset || 0;
-            var docW = Math.max(
-                document.documentElement ? (document.documentElement.scrollWidth || 0) : 0,
-                document.body ? (document.body.scrollWidth || 0) : 0,
-                794
-            );
-            var docH = Math.max(
-                document.documentElement ? (document.documentElement.scrollHeight || 0) : 0,
-                document.body ? (document.body.scrollHeight || 0) : 0,
-                600
-            );
-            if (!r || r.width < 100 || r.height < 100) {
-                return JSON.stringify({ left: 0, top: 0, right: docW, bottom: docH, docW: docW, docH: docH });
+            var txt = (target ? (target.innerText || target.textContent || '') : '').replace(/\s+/g, ' ');
+            var vehHint = '';
+            var m = txt.match(/(?:registration\s*no\.?\s*\/\s*chassis\s*no\.?|chassis\s*no\.?|reg(?:istration)?\s*no\.?)\s*[:\-]\s*([A-Z0-9]{6,25})/i) ||
+                txt.match(/Endorsement\s+of\s+VLTD\s+Serial\s+no\s*[:\-]?\s*[A-Z0-9]+\s+in\s+the\s+vehicle[^:]*[:\-]\s*([A-Z0-9]{6,25})/i) ||
+                txt.match(/(?:chassis\s*no\.?|registration\s*no\.?)\s+([A-Z0-9]{8,25})/i);
+            if (m && m[1] && /\d/.test(m[1])) vehHint = m[1].toUpperCase();
+
+            if (!r || r.width < 40 || r.height < 40) {
+                return JSON.stringify({ left: 0, top: 0, right: vpW, bottom: vpH, vpW: vpW, vpH: vpH, dpr: dpr, vehicleHint: vehHint });
             }
+            var left = Math.max(0, Math.floor(r.left - 2));
+            var top = Math.max(0, Math.floor(r.top - 2));
+            var right = Math.min(vpW, Math.ceil(r.right + 2));
+            var bottom = Math.min(vpH, Math.ceil(r.bottom + 2));
             return JSON.stringify({
-                left: Math.max(0, Math.floor(r.left + sx - 12)),
-                top: Math.max(0, Math.floor(r.top + sy - 8)),
-                right: Math.min(docW, Math.ceil(r.right + sx + 12)),
-                bottom: Math.min(docH, Math.ceil(Math.max(r.bottom + sy + 16, r.top + sy + 200))),
-                docW: docW,
-                docH: docH
+                left: left,
+                top: top,
+                right: right > left + 20 ? right : vpW,
+                bottom: bottom > top + 20 ? bottom : vpH,
+                vpW: vpW,
+                vpH: vpH,
+                dpr: dpr,
+                vehicleHint: vehHint
             });
         })();
     """.trimIndent()
@@ -3150,15 +3342,15 @@ object AutomationScripts {
     }
 
     /**
-     * Tier-1 zero-OOM upload: clicks the PrimeFaces <p:fileUpload> file input so MainActivity.onShowFileChooser
-     * supplies the FileProvider URI directly without Base64 IPC transfer.
+     * Tier-1 zero-OOM upload: clicks the PrimeFaces <p:fileUpload id="uploddata1"> file input
+     * (#uploddata1_input) so MainActivity.onShowFileChooser supplies the FileProvider URI directly.
      */
     fun triggerUploadFileChooserJs(): String = """
         (function() {
-            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            var panel = document.getElementById('uploddata1') || document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
             if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
-            var fileInput = panel.querySelector('input[type="file"]:not([disabled])');
-            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
+            var fileInput = document.getElementById('uploddata1_input') || panel.querySelector('input[type="file"]:not([disabled])');
+            if (!fileInput || fileInput.disabled) return JSON.stringify({ status: 'NO_FILE_INPUT' });
             fileInput.click();
             return JSON.stringify({ status: 'CLICKED_CHOOSER' });
         })();
@@ -3187,20 +3379,28 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Reassembles chunked Base64 PDF inside WebView, attaches it to PrimeFaces <p:fileUpload> via DataTransfer,
-     * and dispatches native 'change' ONCE (only invoking jQuery fallback if PrimeFaces didn't queue a row).
+     * Reassembles chunked Base64 PDF inside WebView, attaches it to PrimeFaces <p:fileUpload id="uploddata1">
+     * with lowercase `.pdf` extension (required by Vahan's case-sensitive `/(\.|\/)(pdf)$/` allowTypes),
+     * and dispatches native 'change' ONCE (only invoking jQuery fallback if widget_uploddata1 didn't queue).
      */
-    fun uploadChunkAttachJs(fileName: String): String = """
+    fun uploadChunkAttachJs(fileName: String): String {
+        val trimmed = fileName.trim().ifBlank { "VLTD_RECEIPT.pdf" }
+        val normalizedPdfName = if (trimmed.endsWith(".pdf", ignoreCase = true)) {
+            trimmed.dropLast(4) + ".pdf"
+        } else {
+            "$trimmed.pdf"
+        }
+        return """
         (function() {
             var chunks = window.__vltdUploadChunks;
             window.__vltdUploadChunks = null;
             if (!chunks || !chunks.length) {
                 return JSON.stringify({ status: 'ERROR', message: 'No PDF chunks buffered' });
             }
-            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            var panel = document.getElementById('uploddata1') || document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
             if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
-            var fileInput = panel.querySelector('input[type="file"]:not([disabled])');
-            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
+            var fileInput = document.getElementById('uploddata1_input') || panel.querySelector('input[type="file"]:not([disabled])');
+            if (!fileInput || fileInput.disabled) return JSON.stringify({ status: 'NO_FILE_INPUT' });
 
             try {
                 var b64 = chunks.join('');
@@ -3212,7 +3412,7 @@ object AutomationScripts {
                 for (var i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
                 binStr = null;
 
-                var file = new File([bytes], ${q(fileName)}, { type: 'application/pdf' });
+                var file = new File([bytes], ${q(normalizedPdfName)}, { type: 'application/pdf' });
                 var dt = new DataTransfer();
                 dt.items.add(file);
                 fileInput.files = dt.files;
@@ -3221,9 +3421,15 @@ object AutomationScripts {
                 fileInput.dispatchEvent(new Event('change', { bubbles: true }));
                 var afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
                 var uploadReady = !!panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
+                var pfFiles = 0;
+                try {
+                    if (window.PF && typeof window.PF === 'function' && PF('widget_uploddata1') && Array.isArray(PF('widget_uploddata1').files)) {
+                        pfFiles = PF('widget_uploddata1').files.length;
+                    }
+                } catch (ignore) {}
 
-                // Only fire jQuery trigger if native change did not queue into PrimeFaces FileUpload
-                if (afterRows <= beforeRows && !uploadReady && window.jQuery) {
+                // Only fire jQuery trigger if native change did not queue into PrimeFaces widget_uploddata1
+                if (afterRows <= beforeRows && !uploadReady && pfFiles === 0 && window.jQuery) {
                     try { jQuery(fileInput).trigger('change'); } catch (ignore) {}
                     afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
                 }
@@ -3236,27 +3442,39 @@ object AutomationScripts {
                 return JSON.stringify({ status: 'ERROR', message: String(e) });
             }
         })();
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /**
-     * Inspects PrimeFaces <p:fileUpload> queue & error state inside #out_pnl / .ui-fileupload.
+     * Inspects PrimeFaces <p:fileUpload id="uploddata1" widgetVar="widget_uploddata1"> queue & error state.
      */
     fun checkUploadQueuedStateJs(): String = """
         (function() {
-            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
-            if (!panel) return JSON.stringify({ hasPanel: false, queuedRows: 0, hasUploadBtn: false, widgetErrors: [] });
+            var panel = document.getElementById('uploddata1') || document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            if (!panel) return JSON.stringify({ hasPanel: false, queuedRows: 0, pfFiles: 0, inputFiles: 0, hasUploadBtn: false, widgetErrors: [] });
             var rows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
-            var fileInput = panel.querySelector('input[type="file"]');
+            var fileInput = document.getElementById('uploddata1_input') || panel.querySelector('input[type="file"]');
             var inputFiles = (fileInput && fileInput.files) ? fileInput.files.length : 0;
+            var pfFiles = 0;
+            try {
+                if (window.PF && typeof window.PF === 'function' && PF('widget_uploddata1') && Array.isArray(PF('widget_uploddata1').files)) {
+                    pfFiles = PF('widget_uploddata1').files.length;
+                }
+            } catch (ignore) {}
             var uploadBtn = panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
             var widgetErrors = [];
-            panel.querySelectorAll('.ui-messages-error li, .ui-messages-error-detail, .ui-messages-error-summary').forEach(function(n) {
-                var t = (n.innerText || n.textContent || '').trim();
+            panel.querySelectorAll('.ui-fileupload-messages li, .ui-fileupload-messages .ui-messages-error-summary, .ui-fileupload-messages .ui-messages-error-detail, .ui-messages-error li, .ui-messages-error-detail, .ui-messages-error-summary').forEach(function(n) {
+                var st = window.getComputedStyle(n);
+                var hiddenWrap = n.closest ? n.closest('.ui-helper-hidden') : null;
+                if (hiddenWrap && window.getComputedStyle(hiddenWrap).display === 'none') return;
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
+                var t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
                 if (t && widgetErrors.indexOf(t) === -1) widgetErrors.push(t);
             });
             return JSON.stringify({
                 hasPanel: true,
                 queuedRows: rows,
+                pfFiles: pfFiles,
                 inputFiles: inputFiles,
                 hasUploadBtn: !!uploadBtn,
                 widgetErrors: widgetErrors
@@ -3265,7 +3483,8 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Strictly scoped to #out_pnl / .ui-fileupload so we never accidentally click page nav links.
+     * Strictly scoped to #uploddata1 / #out_pnl / .ui-fileupload; falls back to PF('widget_uploddata1').upload()
+     * when files are queued in the PrimeFaces widget.
      */
     fun clickUploadFitmentButtonJs(): String = """
         (function() {
@@ -3278,7 +3497,7 @@ object AutomationScripts {
                 var r = el.getBoundingClientRect();
                 return r.width > 0 && r.height > 0;
             }
-            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
+            var panel = document.getElementById('uploddata1') || document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
             if (!panel) return 'NO_UPLOAD_PANEL';
 
             var btn = panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
@@ -3294,14 +3513,25 @@ object AutomationScripts {
                     }
                 }
             }
-            if (!btn) return 'NO_UPLOAD_BTN';
-            try {
-                btn.scrollIntoView({ behavior: 'auto', block: 'center' });
-            } catch (e1) {
-                try { btn.scrollIntoView(false); } catch (e2) {}
+            if (btn) {
+                try {
+                    btn.scrollIntoView({ behavior: 'auto', block: 'center' });
+                } catch (e1) {
+                    try { btn.scrollIntoView(false); } catch (e2) {}
+                }
+                btn.click();
+                return 'CLICKED_UPLOAD';
             }
-            btn.click();
-            return 'CLICKED_UPLOAD';
+            try {
+                if (window.PF && typeof window.PF === 'function') {
+                    var w = PF('widget_uploddata1');
+                    if (w && Array.isArray(w.files) && w.files.length > 0 && typeof w.upload === 'function') {
+                        w.upload();
+                        return 'CLICKED_UPLOAD';
+                    }
+                }
+            } catch (ignore) {}
+            return 'NO_UPLOAD_BTN';
         })();
     """.trimIndent()
 }

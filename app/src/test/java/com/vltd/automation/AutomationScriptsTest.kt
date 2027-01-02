@@ -147,16 +147,20 @@ class AutomationScriptsTest {
         assertTrue("Must match GPSBull mobile button[aria-haspopup=dialog]", fillCmd.contains("aria-haspopup=\"dialog\""))
         assertTrue("Must match default (Manual entry) button label", fillCmd.contains("manual entry"))
         assertTrue("Must return LOADING while command sets fetch", fillCmd.contains("LOADING"))
+        assertTrue("Must avoid closing already-open combobox on retry", fillCmd.contains("alreadyExpanded"))
 
         val pickOpt = AutomationScripts.gpsBullClickListboxOptionJs("9", "VLTD Activation", dialogHint = "command set")
         assertTrue("Must support Mantine mobile drawer/dialog sheet", pickOpt.contains("[role=\"dialog\"]"))
         assertTrue(pickOpt.contains("mantine-Drawer-content"))
+        assertTrue("Must query Mantine v7 data-combobox-dropdown containers", pickOpt.contains("data-combobox-dropdown"))
         assertTrue("Must scroll scrollable Command set container to option", pickOpt.contains("scrollOptionIntoView"))
+        assertTrue("Must incrementally scroll ScrollArea lists when option is below fold", pickOpt.contains("return 'SCROLLED'"))
         assertTrue("Must wait past GPSBull Td() pointerEvents tap-guard", pickOpt.contains("ANIMATING"))
         assertTrue("Must support searchable mobile modal filter fallback", pickOpt.contains("FILTERED"))
 
         val stateSel = AutomationScripts.gpsBullOpenStateSelectJs("Gujrat", "Gujarat")
         assertTrue(stateSel.contains("aria-haspopup=\"dialog\""))
+        assertTrue(stateSel.contains("alreadyExpanded"))
 
         val hook = AutomationScripts.installVahanResilienceHookJs()
         assertTrue("Must inject OTP dialog mobile-fit CSS", hook.contains("vltd-mobile-fit"))
@@ -204,28 +208,40 @@ class AutomationScriptsTest {
         assertTrue("Must only force action=certprnt for legacy j_idt83 when missing", postOrBlob.contains("!params.has('action')"))
 
         val triggerChooser = AutomationScripts.triggerUploadFileChooserJs()
+        assertTrue("Must directly target live #uploddata1 widget & #uploddata1_input", triggerChooser.contains("uploddata1") && triggerChooser.contains("uploddata1_input"))
         assertTrue("Must skip disabled file inputs", triggerChooser.contains("input[type=\"file\"]:not([disabled])"))
 
-        val chunkAttach = AutomationScripts.uploadChunkAttachJs("Fitment_Receipt_GJ01XX0001.pdf")
+        val chunkAttach = AutomationScripts.uploadChunkAttachJs("VLTD GJ01XX0001.PDF")
+        assertTrue("Must normalize uppercase .PDF extension to lowercase .pdf for live allowTypes regex", chunkAttach.contains("\"VLTD GJ01XX0001.pdf\""))
+        assertTrue("Must target #uploddata1_input & widget_uploddata1", chunkAttach.contains("uploddata1_input") && chunkAttach.contains("widget_uploddata1"))
         assertTrue("Must skip disabled file inputs in chunk fallback", chunkAttach.contains("input[type=\"file\"]:not([disabled])"))
 
+        val checkQueued = AutomationScripts.checkUploadQueuedStateJs()
+        assertTrue("Must inspect PrimeFaces widget_uploddata1.files queue count", checkQueued.contains("widget_uploddata1") && checkQueued.contains("pfFiles"))
+        assertTrue("Must read .ui-fileupload-messages errors", checkQueued.contains(".ui-fileupload-messages"))
+
         val clickUpload = AutomationScripts.clickUploadFitmentButtonJs()
+        assertTrue(clickUpload.contains("getElementById('uploddata1')"))
         assertTrue(clickUpload.contains("getElementById('out_pnl')"))
         assertTrue(clickUpload.contains(".ui-fileupload"))
+        assertTrue("Must fall back to PF('widget_uploddata1').upload()", clickUpload.contains("widget_uploddata1") && clickUpload.contains("w.upload()"))
 
         val hideDesktop = AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true)
-        assertTrue("Must switch viewport to A4 print width (794px)", hideDesktop.contains("width=794"))
-        assertTrue("Must size container to A4 print width (760px)", hideDesktop.contains("760px"))
+        assertTrue("Must render container at desktop A4 width (794px)", hideDesktop.contains("width: 794px !important"))
+        assertTrue("Must override PrimeFaces mobile responsive stacking with desktop grid columns", hideDesktop.contains(".ui-grid-col-6 { width: 50% !important; }"))
+        assertTrue("Must snapshot QR canvas into crisp img so WebView.draw() preserves QR code", hideDesktop.contains("vltd-qr-snapshot") && hideDesktop.contains("toDataURL('image/png')"))
+        assertTrue("Must scale complete desktop container strictly inside mobile viewport", hideDesktop.contains("fitScale") && hideDesktop.contains("transform-origin"))
         assertTrue("Must match black print text/border style", hideDesktop.contains("border-color: #000"))
-        assertTrue("Must preserve original viewport even when empty", hideDesktop.contains("typeof window.__vltdSavedViewport !== 'string'"))
+        assertTrue("Must place clean white backdrop behind scaled receipt", hideDesktop.contains("vltd-receipt-print-backdrop"))
         assertTrue("Must hide print/back buttons", hideDesktop.contains("printbutton-display-none"))
 
         val restoreDesktop = AutomationScripts.toggleReceiptPrintCssJs(hideChrome = false)
-        assertTrue("Must restore and delete saved viewport after capture", restoreDesktop.contains("delete window.__vltdSavedViewport"))
+        assertTrue("Must restore saved style, scroll position, and canvas on cleanup", restoreDesktop.contains("data-vltd-prev-style") && restoreDesktop.contains("delete window.__vltdPrintFit") && restoreDesktop.contains("delete window.__vltdSavedScroll"))
 
         val measureBounds = AutomationScripts.measureDesktopReceiptJs()
         assertTrue(measureBounds.contains("getBoundingClientRect"))
         assertTrue(measureBounds.contains(".ui-grid"))
+        assertTrue("Must report vpW/vpH and vehicleHint for accurate physical pixel mapping", measureBounds.contains("vpW") && measureBounds.contains("vpH") && measureBounds.contains("vehicleHint"))
     }
 
     @Test
@@ -338,6 +354,8 @@ class AutomationScriptsTest {
 
         val errorsJs = AutomationScripts.readVahanErrorsJs()
         assertTrue(errorsJs.contains("unsuccessful") && errorsJs.contains("rejected"))
+        assertTrue("Must explicitly read live upload message container #lbl_msg1", errorsJs.contains("#lbl_msg1"))
+        assertTrue("Must read PrimeFaces fileUpload error messages", errorsJs.contains(".ui-fileupload-messages"))
     }
 
     @Test

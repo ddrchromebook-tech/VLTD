@@ -146,6 +146,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var lastSessionExpireRedirectMs: Long = 0L
     private var lastStandaloneDownloadUrl: String = ""
     private var lastStandaloneDownloadMs: Long = 0L
+    private var lastStandalonePrintMs: Long = 0L
     private var isImeVisible: Boolean = false
 
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
@@ -744,6 +745,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     }
                     if (UrlValidator.isTrustedVahanUrl(safeUrl)) {
                         view?.evaluateJavascript(AutomationScripts.installVahanResilienceHookJs(), null)
+                        view?.evaluateJavascript(AutomationScripts.installReceiptInterceptorJs(), null)
                         if (UrlValidator.isTrustedVahanLoginUrl(safeUrl) && prefs.hasVahanLogin()) {
                             vahanAutoFillJob?.cancel()
                             vahanAutoFillJob = lifecycleScope.launch {
@@ -1391,6 +1393,49 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             return
         }
         handleStandaloneReceiptDownload(resolved, vahanWebView.settings.userAgentString)
+    }
+
+    private fun handleStandalonePrintReceipt() {
+        if (currentJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if ((now - lastStandalonePrintMs) < STANDALONE_DOWNLOAD_DEDUP_MS) return
+        if (standaloneDownloadJob?.isActive == true) {
+            Toast.makeText(this, "A receipt PDF capture is already in progress.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lastStandalonePrintMs = now
+        ensureLegacyStoragePermissionIfNeeded()
+
+        val fallbackVeh = binding.etReceiptVehicleNo.text?.toString().orEmpty()
+            .ifBlank { currentPrimaryVehicleNo() }
+            .ifBlank { "VEHICLE" }
+
+        standaloneDownloadJob = lifecycleScope.launch {
+            onStatus("Saving single-page A4 Fitment Receipt PDF...", BannerSeverity.RUNNING, currentJob?.isActive == true)
+            val res = engine.captureCurrentPrintableReceipt(
+                fallbackVehicleNo = fallbackVeh,
+                preferHint = true
+            )
+            runUiIfAlive {
+                val running = currentJob?.isActive == true
+                res.onSuccess { entry ->
+                    val resolvedVeh = LocalMediaStorage.extractVehicleFromReceiptFileName(entry.displayName)
+                    if (!resolvedVeh.isNullOrBlank()) {
+                        withProgrammaticUpdate { binding.etReceiptVehicleNo.setText(resolvedVeh) }
+                    }
+                    onReceiptPdfSaved(entry)
+                    saveDraftInputs()
+                    val sizeKb = ((entry.sizeBytes + 1023L) / 1024L).coerceAtLeast(1L)
+                    onStatus(
+                        "Saved A4 PDF ($sizeKb KB): ${entry.publicLocation}",
+                        BannerSeverity.SUCCESS,
+                        running
+                    )
+                }.onFailure { ex ->
+                    onStatus("Could not save receipt PDF: ${ex.message}", BannerSeverity.ERROR, running)
+                }
+            }
+        }
     }
 
     private fun handleStandaloneReceiptDownload(resolvedUrl: String, userAgent: String?) {
@@ -4730,9 +4775,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         fun onReceiptPrintRequested(url: String?) {
             runUiIfAlive {
                 if (!UrlValidator.isExactVahanOriginUrl(vahanWebView.url)) return@runUiIfAlive
-                if (::engine.isInitialized) {
-                    engine.notifyReceiptPrintRequested(url?.trim().orEmpty().ifBlank { vahanWebView.url.orEmpty() })
+                val safeUrl = url?.trim().orEmpty().ifBlank { vahanWebView.url.orEmpty() }
+                if (::engine.isInitialized && engine.tryConsumeReceiptPrint(safeUrl)) {
+                    return@runUiIfAlive
                 }
+                handleStandalonePrintReceipt()
             }
         }
 

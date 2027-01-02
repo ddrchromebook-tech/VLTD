@@ -228,8 +228,14 @@ class AutomationEngine(
         )
     }
 
-    fun notifyReceiptPrintRequested(url: String) {
+    /**
+     * Returns true when an active Fitment Receipt workflow owns window.print() so manual Browser
+     * Print button clicks can be handled standalone by MainActivity.
+     */
+    fun tryConsumeReceiptPrint(url: String): Boolean {
+        if (!receiptWorkflowActive && pendingReceiptPrintDeferred == null) return false
         pendingReceiptPrintDeferred?.complete(url)
+        return true
     }
 
     fun notifyAutoUploadFileConsumed() {
@@ -1401,46 +1407,63 @@ class AutomationEngine(
                 }
 
                 if (!status.actvSmsPassed) {
-                    val imei = status.imei.ifBlank { overrideImei }.trim()
-                    val actvCode = status.actvCode.ifBlank { overrideActvCode }.trim()
-
-                    if (imei.length != 15) {
+                    var actvWaitAttempt = 0
+                    while (status.actvCode.ifBlank { overrideActvCode }.trim().length != 6 &&
+                        !status.actvSmsPassed &&
+                        actvWaitAttempt < 4
+                    ) {
+                        actvWaitAttempt++
                         listener.onStatus(
-                            "Valid 15-digit IMEI required for OTA (got: '$imei').",
-                            BannerSeverity.ERROR,
-                            isRunning = false
-                        )
-                        finishedWithStatus = true
-                        return
-                    }
-                    if (actvCode.length != 6) {
-                        listener.onStatus(
-                            "6-digit ACTV code not found in Activation SMS message yet. Retry after refresh.",
-                            BannerSeverity.WARNING,
-                            isRunning = false
-                        )
-                        finishedWithStatus = true
-                        return
-                    }
-
-                    val otaOk = sendOtaVltdActivation(imei, actvCode, keepRunning = true)
-                    if (!otaOk) {
-                        finishedWithStatus = true
-                        return
-                    }
-
-                    // Switch back to Vahan and poll for Activation SMS Response to reflect
-                    listener.onSwitchPortal(PortalTab.VAHAN)
-                    val postOtaAttempts = if (autoPollForSevenGreen || autoSimulatePackets) 1 else 4
-                    for (i in 1..postOtaAttempts) {
-                        listener.onStatus(
-                            "OTA OK! Refreshing Vahan Activation Status ($i/$postOtaAttempts)...",
+                            "E-SIM OK! Waiting for 6-digit ACTV code from Vahan ($actvWaitAttempt/4)...",
                             BannerSeverity.RUNNING,
-                            true
+                            isRunning = true
                         )
-                        delay(if (i == 1) 3_000L else pollMs)
+                        delay(minOf(pollMs, 3_000L))
                         status = pollStatusWithTolerance() ?: return
-                        if (status.actvSmsPassed) break
+                    }
+
+                    if (!status.actvSmsPassed) {
+                        val imei = status.imei.ifBlank { overrideImei }.trim()
+                        val actvCode = status.actvCode.ifBlank { overrideActvCode }.trim()
+
+                        if (imei.length != 15) {
+                            listener.onStatus(
+                                "Valid 15-digit IMEI required for OTA (got: '$imei').",
+                                BannerSeverity.ERROR,
+                                isRunning = false
+                            )
+                            finishedWithStatus = true
+                            return
+                        }
+                        if (actvCode.length != 6) {
+                            listener.onStatus(
+                                "6-digit ACTV code not found in Activation SMS message yet. Retry after refresh.",
+                                BannerSeverity.WARNING,
+                                isRunning = false
+                            )
+                            finishedWithStatus = true
+                            return
+                        }
+
+                        val otaOk = sendOtaVltdActivation(imei, actvCode, keepRunning = true)
+                        if (!otaOk) {
+                            finishedWithStatus = true
+                            return
+                        }
+
+                        // Switch back to Vahan and poll for Activation SMS Response to reflect
+                        listener.onSwitchPortal(PortalTab.VAHAN)
+                        val postOtaAttempts = if (autoPollForSevenGreen || autoSimulatePackets) 1 else 4
+                        for (i in 1..postOtaAttempts) {
+                            listener.onStatus(
+                                "OTA OK! Refreshing Vahan Activation Status ($i/$postOtaAttempts)...",
+                                BannerSeverity.RUNNING,
+                                true
+                            )
+                            delay(if (i == 1) 3_000L else pollMs)
+                            status = pollStatusWithTolerance() ?: return
+                            if (status.actvSmsPassed) break
+                        }
                     }
                 }
             }
@@ -1856,6 +1879,7 @@ class AutomationEngine(
                 if (retryOpen == "ALREADY_VLTD_ACTIVATION") {
                     pickCmd = "ALREADY_SELECTED"
                 } else if (retryOpen == "OPENED_CMD_SET") {
+                    delay(250)
                     pickCmd = waitAndClickGpsBullOption(
                         optionValue = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_VALUE,
                         optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL,
@@ -1896,6 +1920,7 @@ class AutomationEngine(
                 if (retryState == "ALREADY_SELECTED") {
                     pickState = "ALREADY_SELECTED"
                 } else if (retryState == "OPENED_STATE") {
+                    delay(250)
                     pickState = waitAndClickGpsBullOption(
                         optionValue = otaState,
                         optionText = otaState,
@@ -2132,19 +2157,19 @@ class AutomationEngine(
         optionText: String,
         altText: String = "",
         dialogHint: String = "",
-        maxWaitMs: Long = 5_000L
+        maxWaitMs: Long = 7_500L
     ): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
         var lastRes = "OPTION_NOT_FOUND"
         while (System.currentTimeMillis() < deadline) {
             currentCoroutineContext().ensureActive()
-            delay(220)
+            delay(180)
             lastRes = evalJs(
                 gpsBullWebView,
                 AutomationScripts.gpsBullClickListboxOptionJs(optionValue, optionText, altText, dialogHint)
             )
             if (lastRes == "SELECTED" || lastRes == "ALREADY_SELECTED") {
-                delay(280)
+                delay(250)
                 return lastRes
             }
         }
@@ -2423,24 +2448,14 @@ class AutomationEngine(
                         val lateHtml = runCatching { JSONObject(lateHtmlRaw) }.getOrNull()
                         if (detectedPrintableHtml || lateHtml?.optBoolean("isPrintableHtml") == true) {
                             listener.onStatus("Saving single-page A4 Fitment Receipt PDF for $targetVeh...", BannerSeverity.RUNNING, true)
-                            delay(200)
-                            evalJs(vahanWebView, AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true))
-                            delay(250)
-                            val desktopBoundsJson = evalJs(vahanWebView, AutomationScripts.measureDesktopReceiptJs())
-                            savedEntry = try {
-                                storage.captureWebViewAsReceiptPdf(
-                                    vahanWebView,
-                                    targetVeh,
-                                    desktopBoundsJson = desktopBoundsJson
-                                ).getOrNull()
-                            } finally {
-                                withContext(NonCancellable) {
-                                    evalJs(
-                                        vahanWebView,
-                                        AutomationScripts.toggleReceiptPrintCssJs(hideChrome = false),
-                                        timeoutMs = 3_000L
-                                    )
-                                }
+                            delay(220)
+                            val capRes = captureCurrentPrintableReceipt(
+                                fallbackVehicleNo = targetVeh,
+                                preferHint = false
+                            )
+                            savedEntry = capRes.getOrNull()
+                            if (savedEntry == null && bridgeSaveError.isBlank()) {
+                                bridgeSaveError = capRes.exceptionOrNull()?.message.orEmpty()
                             }
                         }
                     }
@@ -2478,6 +2493,53 @@ class AutomationEngine(
             receiptWorkflowActive = false
             if (pendingReceiptUrlDeferred === receiptUrlDeferred) pendingReceiptUrlDeferred = null
             if (pendingReceiptPrintDeferred === receiptPrintDeferred) pendingReceiptPrintDeferred = null
+        }
+    }
+
+    /**
+     * Captures the currently loaded printable Vahan Fitment Certificate (`printFitmentReceipt.xhtml`)
+     * as a complete, unclipped, single-page A4 Portrait (`<= 80 KB`) PDF. Shared by BOTH automated
+     * Receipt downloads and manual Browser-tab Print button taps.
+     */
+    suspend fun captureCurrentPrintableReceipt(
+        fallbackVehicleNo: String,
+        preferHint: Boolean = false
+    ): Result<SavedFileEntry> {
+        val cleanFallback = fallbackVehicleNo.trim()
+            .uppercase(Locale.US)
+            .replace(Regex("[^A-Z0-9]"), "")
+        return try {
+            evalJs(vahanWebView, AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true))
+            delay(320)
+            val desktopBoundsJson = evalJs(vahanWebView, AutomationScripts.measureDesktopReceiptJs())
+            val boundsObj = runCatching { JSONObject(desktopBoundsJson) }.getOrNull()
+            val hint = boundsObj?.optNonNullString("vehicleHint").orEmpty()
+                .trim()
+                .uppercase(Locale.US)
+                .replace(Regex("[^A-Z0-9]"), "")
+            val resolvedVeh = when {
+                preferHint && hint.length >= 6 -> hint
+                cleanFallback.isNotBlank() && cleanFallback != "VEHICLE" -> cleanFallback
+                hint.length >= 6 -> hint
+                else -> "VEHICLE"
+            }
+            storage.captureWebViewAsReceiptPdf(
+                webView = vahanWebView,
+                vehicleNo = resolvedVeh,
+                desktopBoundsJson = desktopBoundsJson
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            withContext(NonCancellable) {
+                evalJs(
+                    vahanWebView,
+                    AutomationScripts.toggleReceiptPrintCssJs(hideChrome = false),
+                    timeoutMs = 3_000L
+                )
+            }
         }
     }
 
@@ -2552,7 +2614,7 @@ class AutomationEngine(
         }
         if (fileSizeBytes > LocalMediaStorage.MAX_VAHAN_UPLOAD_BYTES) {
             listener.onStatus(
-                "Selected PDF (${fileSizeBytes / 1024L} KB) exceeds Vahan's 4 MB upload limit. Pick or re-download a smaller PDF.",
+                "Selected PDF (${fileSizeBytes / 1024L} KB) exceeds Vahan's 3.67 MB upload limit. Pick or re-download a smaller PDF.",
                 BannerSeverity.ERROR,
                 false
             )
@@ -2736,8 +2798,9 @@ class AutomationEngine(
             return false
         }
         val hasUploadBtn = queueObj?.optBoolean("hasUploadBtn") == true
+        val pfFiles = queueObj?.optInt("pfFiles", 0) ?: 0
         val queuedAny = (queueObj?.optInt("queuedRows", 0) ?: 0) > 0 ||
-            (queueObj?.optInt("inputFiles", 0) ?: 0) > 0 ||
+            pfFiles > 0 ||
             hasUploadBtn
         if (!hasUploadBtn && midInfos.isNotEmpty()) {
             // <p:fileUpload auto="true"> already uploaded & displayed success info
@@ -2831,7 +2894,8 @@ class AutomationEngine(
             return false
         }
 
-        val stillQueued = (postQueueObj?.optInt("queuedRows", 0) ?: 0) > 0 &&
+        val stillQueued = ((postQueueObj?.optInt("queuedRows", 0) ?: 0) > 0 ||
+            (postQueueObj?.optInt("pfFiles", 0) ?: 0) > 0) &&
             postQueueObj?.optBoolean("hasUploadBtn") == true
         if (infos.isEmpty() && warnings.isNotEmpty()) {
             if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
@@ -2870,7 +2934,7 @@ class AutomationEngine(
             val qRaw = evalJs(vahanWebView, AutomationScripts.checkUploadQueuedStateJs())
             val qObj = runCatching { JSONObject(qRaw) }.getOrNull()
             val queued = (qObj?.optInt("queuedRows", 0) ?: 0) > 0 ||
-                (qObj?.optInt("inputFiles", 0) ?: 0) > 0 ||
+                (qObj?.optInt("pfFiles", 0) ?: 0) > 0 ||
                 qObj?.optBoolean("hasUploadBtn") == true ||
                 jsonArrayToList(qObj?.optJSONArray("widgetErrors")).isNotEmpty()
             if (queued) return true

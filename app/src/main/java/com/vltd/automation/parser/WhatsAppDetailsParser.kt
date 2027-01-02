@@ -54,6 +54,20 @@ object WhatsAppDetailsParser {
         pattern = """(?i)\bACTV[ \t]*[,_:\- ]+\d{6}[ \t]*[,_:\-/ ]+(?:\+?91)?(\d{10})(?!\d)"""
     )
 
+    // Matches the entire ACTV command segment ("ACTV,491065,9002481874/ 919002481874") so its server
+    // destination number is stripped before extracting the device's 2 attached SIM/MSISDN numbers.
+    private val ACTV_COMMAND_CLAUSE_REGEX = Regex(
+        pattern = """(?i)\bACTV[ \t]*[,_:\- ]+\d{6}(?:[ \t]*[,_:\-/ ]+\+?\d{10,13})+"""
+    )
+
+    private val LABELED_DEVICE_NUMBER_REGEX = Regex(
+        pattern = """(?i)[*_~`]?\b(?:primary|secondary|fallback|alternate|alt|sim|phone|mobile|mob|msisdn)(?:[ \t]*(?:no\.?|number|mobile|phone|sim|msisdn))?[ \t]*[12]?[ \t*_~`]*(?:[:=\-][ \t*_~`]*|\([ \t]*)(\+?\d[\d \-]{8,15}\d)(?:[ \t]*[/,&][ \t]*(\+?\d[\d \-]{8,15}\d))?"""
+    )
+
+    private val STANDALONE_DEVICE_NUMBER_REGEX = Regex(
+        pattern = """(?<![A-Za-z0-9])(\+?\d{10,13})(?![A-Za-z0-9])"""
+    )
+
     const val DEFAULT_ACTV_SMS_TARGET = "9002481874"
 
     private val BARE_SINGLE_TOKEN_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9\\-_]{5,29}$")
@@ -102,14 +116,110 @@ object WhatsAppDetailsParser {
             ?.trim()
             .orEmpty()
 
+        val deviceMobiles = extractDeviceMobiles(
+            sources = listOf(text),
+            excludeIds = listOf(vahan, imei, iccid, uid)
+        )
+
         return ParsedDeviceDetails(
             vahanSerial = vahan,
             imei = imei,
             iccid = iccid,
             uid = uid,
             deviceType = deviceType,
+            phone1 = deviceMobiles.getOrElse(0) { "" },
+            phone2 = deviceMobiles.getOrElse(1) { "" },
             rawText = raw
         )
+    }
+
+    /**
+     * Normalizes an extracted device SIM mobile (10-digit Indian mobile) or M2M eSIM MSISDN (13-digit).
+     * Strips leading +91/0 only on 11-12 digit Indian mobile numbers; preserves 13-digit M2M MSISDNs verbatim.
+     */
+    internal fun normalizeDeviceMobileOrMsisdn(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.length == 13 -> digits
+            digits.length == 12 && digits.startsWith("91") && digits[2] in '6'..'9' -> digits.substring(2)
+            digits.length == 11 && digits.startsWith("0") && digits[1] in '6'..'9' -> digits.substring(1)
+            digits.length == 10 -> digits
+            digits.length in 11..12 -> digits
+            else -> ""
+        }
+    }
+
+    /**
+     * Extracts up to 2 distinct mobile / MSISDN numbers attached to the VLTD device from Vahan's
+     * Activation SMS / E-SIM / device table rows or WhatsApp *Details* messages.
+     * Strips ACTV command clauses (so Vahan's server number like 9002481874 is never picked) and
+     * strictly excludes IMEI, ICCID, UID, and duplicate entries.
+     */
+    fun extractDeviceMobiles(
+        sources: List<String>,
+        excludeIds: List<String> = emptyList(),
+        allowUnlabeledFallback: Boolean = false
+    ): List<String> {
+        val excludedNormalized = mutableSetOf<String>()
+        excludeIds.forEach { id ->
+            val digits = id.filter { it.isDigit() }
+            if (digits.isNotEmpty()) {
+                excludedNormalized.add(digits)
+                val norm = normalizeDeviceMobileOrMsisdn(digits)
+                if (norm.isNotEmpty()) excludedNormalized.add(norm)
+            }
+        }
+
+        val cleanedSources = sources.map { src ->
+            val norm = normalize(src)
+            // Capture any ACTV server target numbers to exclude them even if repeated elsewhere
+            ACTV_COMMAND_CLAUSE_REGEX.findAll(norm).forEach { m ->
+                STANDALONE_DEVICE_NUMBER_REGEX.findAll(m.value).forEach { nm ->
+                    val d = nm.groupValues[1].filter { it.isDigit() }
+                    if (d.length >= 10) {
+                        excludedNormalized.add(d)
+                        val n = normalizeDeviceMobileOrMsisdn(d)
+                        if (n.isNotEmpty()) excludedNormalized.add(n)
+                    }
+                }
+            }
+            ACTV_COMMAND_CLAUSE_REGEX.replace(norm, " ")
+        }.filter { it.isNotBlank() }
+
+        val found = LinkedHashSet<String>()
+        fun tryAdd(rawCandidate: String) {
+            if (found.size >= 2) return
+            val rawDigits = rawCandidate.filter { it.isDigit() }
+            if (rawDigits.length !in 10..13) return
+            // Skip ICCID-like prefixes if truncated or 15-digit IMEIs
+            val normalized = normalizeDeviceMobileOrMsisdn(rawDigits)
+            if (normalized.isEmpty()) return
+            if (rawDigits in excludedNormalized || normalized in excludedNormalized) return
+            // Reject obvious all-zero / trivial sequences
+            if (normalized.all { it == '0' }) return
+            found.add(normalized)
+        }
+
+        // Pass 1: Explicitly labeled Phone / Mobile / SIM / Primary / Secondary / Fallback MSISDN fields
+        for (src in cleanedSources) {
+            if (found.size >= 2) break
+            LABELED_DEVICE_NUMBER_REGEX.findAll(src).forEach { match ->
+                tryAdd(match.groupValues.getOrElse(1) { "" })
+                tryAdd(match.groupValues.getOrElse(2) { "" })
+            }
+        }
+
+        // Pass 2 (optional, for Vahan E-SIM/Activation rows & table cells): standalone 10-13 digit MSISDN/mobile tokens
+        if (allowUnlabeledFallback && found.size < 2) {
+            for (src in cleanedSources) {
+                if (found.size >= 2) break
+                STANDALONE_DEVICE_NUMBER_REGEX.findAll(src).forEach { match ->
+                    tryAdd(match.groupValues[1])
+                }
+            }
+        }
+
+        return found.toList()
     }
 
     fun extractActvCode(text: String): String {

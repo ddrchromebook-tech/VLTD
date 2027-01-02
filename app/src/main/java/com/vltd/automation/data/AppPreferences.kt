@@ -181,6 +181,8 @@ class AppPreferences(context: Context) {
                 .remove(KEY_DRAFT_CUST_NAME)
                 .remove(KEY_DRAFT_CUST_MOBILE)
                 .remove(KEY_DRAFT_ACTV_CODE)
+                .remove(KEY_DRAFT_DEVICE_MOBILE_1)
+                .remove(KEY_DRAFT_DEVICE_MOBILE_2)
                 .remove(KEY_DRAFT_VAHAN_SERIAL)
                 .remove(KEY_DRAFT_REG_TYPE)
                 .remove(KEY_DRAFT_OLD_REG)
@@ -377,6 +379,18 @@ class AppPreferences(context: Context) {
         get() = readEncryptedSecret(KEY_DRAFT_ACTV_CODE)
         set(value) {
             saveEncryptedSecret(KEY_DRAFT_ACTV_CODE, value)
+        }
+
+    var lastDeviceMobile1: String
+        get() = readEncryptedSecret(KEY_DRAFT_DEVICE_MOBILE_1)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_DEVICE_MOBILE_1, value)
+        }
+
+    var lastDeviceMobile2: String
+        get() = readEncryptedSecret(KEY_DRAFT_DEVICE_MOBILE_2)
+        set(value) {
+            saveEncryptedSecret(KEY_DRAFT_DEVICE_MOBILE_2, value)
         }
 
     var lastCustomerName: String
@@ -618,6 +632,8 @@ class AppPreferences(context: Context) {
         private const val KEY_DRAFT_RECEIPT_VEH = "draft_receipt_veh"
         private const val KEY_DRAFT_IMEI = "draft_imei"
         private const val KEY_DRAFT_ACTV_CODE = "draft_actv_code"
+        private const val KEY_DRAFT_DEVICE_MOBILE_1 = "draft_device_mobile_1"
+        private const val KEY_DRAFT_DEVICE_MOBILE_2 = "draft_device_mobile_2"
         private const val KEY_DRAFT_CUST_NAME = "draft_cust_name"
         private const val KEY_DRAFT_CUST_MOBILE = "draft_cust_mobile"
         private const val KEY_DRAFT_PDF_PATH = "draft_pdf_path"
@@ -640,6 +656,8 @@ class AppPreferences(context: Context) {
             KEY_DRAFT_CUST_NAME,
             KEY_DRAFT_CUST_MOBILE,
             KEY_DRAFT_ACTV_CODE,
+            KEY_DRAFT_DEVICE_MOBILE_1,
+            KEY_DRAFT_DEVICE_MOBILE_2,
             KEY_DRAFT_IMEI,
             KEY_DRAFT_VAHAN_SERIAL,
             KEY_DRAFT_OLD_REG,

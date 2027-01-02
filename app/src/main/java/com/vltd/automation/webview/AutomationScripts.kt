@@ -1469,6 +1469,7 @@ object AutomationScripts {
                 imei: cells.length > 5 ? (cells[3] || '') : '',
                 iccid: cells.length > 5 ? (cells[4] || '') : '',
                 serviceProvider: cells.length > 5 ? (cells[5] || '') : '',
+                tableCells: cells,
                 checks: checks,
                 hasFinalForm: hasFinalForm
             });

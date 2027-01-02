@@ -226,4 +226,40 @@ class WhatsAppDetailsParserTest {
         )
         assertEquals("", WhatsAppDetailsParser.buildManualActvCommand("12345"))
     }
+
+    @Test
+    fun extractsTwoAttachedDeviceMobilesFromWhatsAppAndVahanWithoutFalsePositives() {
+        val wa = """
+            *Details* ✓
+            UID: 100000000000001
+            Vahan: GPSB4GA000000000001
+            IMEI: 860000000000001
+            ICCID: 89910000000000000001
+            Phone 1: 9876543210
+            Phone 2: +91 9123456789
+        """.trimIndent()
+        val parsed = WhatsAppDetailsParser.parseDeviceMessage(wa)
+        assertEquals("9876543210", parsed.phone1)
+        assertEquals("9123456789", parsed.phone2)
+
+        // Vahan Activation SMS + E-SIM row with 13-digit M2M MSISDNs (must exclude ACTV server 9002481874 & IMEI)
+        val vahanSms = "Kindly send the activation message ACTV,491065,9002481874/ 919002481874 to the Primary MSISDN (5759512345678) / Secondary MSISDN (5759598765432)"
+        val extracted = WhatsAppDetailsParser.extractDeviceMobiles(
+            sources = listOf(vahanSms),
+            excludeIds = listOf("864000080556827", "89910000000000000001"),
+            allowUnlabeledFallback = true
+        )
+        assertEquals(listOf("5759512345678", "5759598765432"), extracted)
+
+        // Split across Activation SMS (Primary) and E-SIM Details (Fallback)
+        val split = WhatsAppDetailsParser.extractDeviceMobiles(
+            sources = listOf(
+                "Send ACTV,623003,9002481874 to Primary MSISDN (5759511111111)",
+                "Primary: 5759511111111 | Fallback: 5759522222222 | Validity: 2029-02-01"
+            ),
+            excludeIds = listOf("864000080556827"),
+            allowUnlabeledFallback = true
+        )
+        assertEquals(listOf("5759511111111", "5759522222222"), split)
+    }
 }

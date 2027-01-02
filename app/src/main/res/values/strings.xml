@@ -89,6 +89,11 @@
     <string name="label_manual_actv_cmd">Manual ACTV Command (Traxsmart)</string>
     <string name="manual_actv_placeholder">ACTV,______,9002481874</string>
     <string name="btn_copy_actv">Copy</string>
+    <string name="label_device_mobiles">Attached Device Mobiles (SIM 1 &amp; SIM 2)</string>
+    <string name="label_device_mobile_1">Mobile 1</string>
+    <string name="label_device_mobile_2">Mobile 2</string>
+    <string name="device_mobile_placeholder">(not detected yet)</string>
+    <string name="btn_copy_both">Copy Both</string>
     <string name="btn_check_status">Check Status</string>
     <string name="btn_fill_final_activation">7/7 → OTP</string>
     <string name="btn_act_push_five_packets">Push Missing (Red) Packets → Refresh</string>

@@ -16,6 +16,8 @@ data class ParsedDeviceDetails(
     val iccid: String = "",
     val uid: String = "",
     val deviceType: String = "",
+    val phone1: String = "",
+    val phone2: String = "",
     val rawText: String = ""
 )
 
@@ -67,6 +69,8 @@ data class ActivationStatusResult(
     val checks: List<ActivationCheckItem> = emptyList(),
     val actvCode: String = "",
     val actvCommand: String = "",
+    val deviceMobile1: String = "",
+    val deviceMobile2: String = "",
     val esimValidity: String = "",
     val hasFinalFormInputs: Boolean = false,
     val vehicleLabel: String = ""

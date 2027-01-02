@@ -175,6 +175,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var isProgrammaticUpdate: Boolean = false
     private var isSyncingBottomNav: Boolean = false
     private var lastKnownVahanSerial: String = ""
+    private var detectedDeviceMobile1: String = ""
+    private var detectedDeviceMobile2: String = ""
     private var lastBackPressMs: Long = 0L
     private var legacyStoragePermissionRequested: Boolean = false
     private var notificationPermissionRequested: Boolean = false
@@ -210,6 +212,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         val receiptVehicleNo: String,
         val imei: String,
         val actvCode: String,
+        val deviceMobile1: String,
+        val deviceMobile2: String,
         val customerName: String,
         val customerMobile: String,
         val pdfPath: String
@@ -2476,8 +2480,15 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
             if (serialChanged || imeiChanged) {
                 binding.etActvCode.setText("")
+                detectedDeviceMobile1 = ""
+                detectedDeviceMobile2 = ""
+            }
+            if (parsed.phone1.isNotBlank()) {
+                detectedDeviceMobile1 = parsed.phone1
+                detectedDeviceMobile2 = parsed.phone2
             }
         }
+        refreshManualActvCommandUi()
         updateParsedPreview(parsed)
     }
 
@@ -2508,6 +2519,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         )
         if (parsedMatchesSerial && parsed.imei.isNotBlank()) lines.add("IMEI     : ${parsed.imei}")
         if (parsedMatchesSerial && parsed.iccid.isNotBlank()) lines.add("ICCID    : ${parsed.iccid}")
+        if (parsedMatchesSerial && parsed.phone1.isNotBlank()) {
+            val phones = listOf(parsed.phone1, parsed.phone2).filter { it.isNotBlank() }.joinToString(" / ")
+            lines.add("SIM Nos  : $phones")
+        }
         if (isNew) {
             val ch = binding.etChassisNo.text?.toString().orEmpty().trim().uppercase(Locale.US)
             val eng = WhatsAppDetailsParser.extractEngineLast5(binding.etEngineLast5.text?.toString().orEmpty())
@@ -2565,6 +2580,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         binding.btnActClearAll.setOnClickListener {
             simCoordsManuallyPinned = false
+            detectedDeviceMobile1 = ""
+            detectedDeviceMobile2 = ""
             VltdSimulatorState.clearActivationChecks()
             withProgrammaticUpdate {
                 binding.etActVehicleNo.setText("")
@@ -2576,6 +2593,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 binding.etSimImei.setText("")
             }
             resetActivationStatusChips()
+            refreshManualActvCommandUi()
             updateSimulatorFilterSummary()
             saveDraftInputs()
         }
@@ -2625,6 +2643,34 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
             copyTextToClipboard("VLTD ACTV Command", cmd)
             Toast.makeText(this, "Copied: $cmd", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCopyDeviceMobile1.setOnClickListener {
+            val num = detectedDeviceMobile1.trim()
+            if (num.isBlank()) {
+                Toast.makeText(this, "Mobile 1 not detected yet — tap Check Status or paste *Details*.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            copyTextToClipboard("VLTD Device Mobile 1", num)
+            Toast.makeText(this, "Copied Mobile 1: $num", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCopyDeviceMobile2.setOnClickListener {
+            val num = detectedDeviceMobile2.trim()
+            if (num.isBlank()) {
+                Toast.makeText(this, "Mobile 2 not detected yet — tap Check Status or paste *Details*.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            copyTextToClipboard("VLTD Device Mobile 2", num)
+            Toast.makeText(this, "Copied Mobile 2: $num", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCopyBothDeviceMobiles.setOnClickListener {
+            val nums = listOf(detectedDeviceMobile1.trim(), detectedDeviceMobile2.trim()).filter { it.isNotBlank() }
+            if (nums.isEmpty()) return@setOnClickListener
+            val joined = nums.joinToString("\n")
+            copyTextToClipboard("VLTD Device Mobiles", joined)
+            Toast.makeText(this, "Copied both numbers: ${nums.joinToString(", ")}", Toast.LENGTH_SHORT).show()
         }
         refreshManualActvCommandUi()
 
@@ -2740,13 +2786,28 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                 fallbackTarget = prefs.manualActvTargetNumber
             )
         }
-        val shouldShow = isTraxsmart || cmd.isNotBlank()
+        val m1 = detectedDeviceMobile1.trim()
+        val m2 = detectedDeviceMobile2.trim()
+        val hasAnyMobile = m1.isNotBlank() || m2.isNotBlank()
+        val shouldShow = isTraxsmart || cmd.isNotBlank() || hasAnyMobile
         binding.layoutManualActvCommand.visibility = if (shouldShow) View.VISIBLE else View.GONE
         binding.tvManualActvCommand.text = cmd.ifBlank {
             "ACTV,______,${prefs.manualActvTargetNumber}"
         }
         binding.btnCopyActvCommand.isEnabled = cmd.isNotBlank()
         binding.btnCopyActvCommand.alpha = if (cmd.isNotBlank()) 1f else 0.45f
+
+        val showMobilesSection = isTraxsmart || hasAnyMobile
+        binding.dividerDeviceMobiles.visibility = if (showMobilesSection) View.VISIBLE else View.GONE
+        binding.layoutDeviceMobilesSection.visibility = if (showMobilesSection) View.VISIBLE else View.GONE
+        binding.tvDeviceMobile1.text = m1.ifBlank { getString(R.string.device_mobile_placeholder) }
+        binding.btnCopyDeviceMobile1.isEnabled = m1.isNotBlank()
+        binding.btnCopyDeviceMobile1.alpha = if (m1.isNotBlank()) 1f else 0.45f
+        binding.tvDeviceMobile2.text = m2.ifBlank { getString(R.string.device_mobile_placeholder) }
+        binding.btnCopyDeviceMobile2.isEnabled = m2.isNotBlank()
+        binding.btnCopyDeviceMobile2.alpha = if (m2.isNotBlank()) 1f else 0.45f
+        binding.btnCopyBothDeviceMobiles.visibility =
+            if (m1.isNotBlank() && m2.isNotBlank()) View.VISIBLE else View.GONE
     }
 
     private fun applyActiveVahanProfile(profile: VahanLoginProfile, showToast: Boolean) {
@@ -2779,6 +2840,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private fun clearAddVltdAndActivationFields() {
         simCoordsManuallyPinned = false
         lastKnownVahanSerial = ""
+        detectedDeviceMobile1 = ""
+        detectedDeviceMobile2 = ""
         selectedRtoCode = ""
         selectedRtoLabel = ""
         VltdSimulatorState.clearActivationChecks()
@@ -4068,6 +4131,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         pdfDraftRestoreCompleted = true
         lastSavedDraft = null
         lastKnownVahanSerial = ""
+        detectedDeviceMobile1 = ""
+        detectedDeviceMobile2 = ""
         selectedStateCode = VahanConstants.DEFAULT_VAHAN_STATE_CODE
         selectedStateLabel = VahanConstants.DEFAULT_VAHAN_STATE_LABEL
         selectedRtoCode = ""
@@ -4862,9 +4927,12 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             binding.etSimImei.setText(prefs.lastImei.take(15))
 
             binding.etActvCode.setText(prefs.lastActvCode)
+            detectedDeviceMobile1 = prefs.lastDeviceMobile1
+            detectedDeviceMobile2 = prefs.lastDeviceMobile2
             binding.etCustomerName.setText(prefs.lastCustomerName)
             binding.etCustomerMobile.setText(prefs.lastCustomerMobile)
         }
+        refreshManualActvCommandUi()
         updateSimulatorFilterSummary()
 
         val savedPath = prefs.lastPdfPath
@@ -4927,6 +4995,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             receiptVehicleNo = binding.etReceiptVehicleNo.text?.toString().orEmpty().trim().uppercase(Locale.US),
             imei = binding.etActImei.text?.toString().orEmpty().trim(),
             actvCode = binding.etActvCode.text?.toString().orEmpty().trim(),
+            deviceMobile1 = detectedDeviceMobile1.trim(),
+            deviceMobile2 = detectedDeviceMobile2.trim(),
             customerName = binding.etCustomerName.text?.toString().orEmpty().trim(),
             customerMobile = binding.etCustomerMobile.text?.toString().orEmpty().trim(),
             pdfPath = effectivePdfPath
@@ -4950,6 +5020,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         if (prev == null || prev.actVehicleNo != next.actVehicleNo) prefs.lastActVehicleNo = next.actVehicleNo
         if (prev == null || prev.imei != next.imei) prefs.lastImei = next.imei
         if (prev == null || prev.actvCode != next.actvCode) prefs.lastActvCode = next.actvCode
+        if (prev == null || prev.deviceMobile1 != next.deviceMobile1) prefs.lastDeviceMobile1 = next.deviceMobile1
+        if (prev == null || prev.deviceMobile2 != next.deviceMobile2) prefs.lastDeviceMobile2 = next.deviceMobile2
         if (prev == null || prev.customerName != next.customerName) prefs.lastCustomerName = next.customerName
         if (prev == null || prev.customerMobile != next.customerMobile) prefs.lastCustomerMobile = next.customerMobile
         if ((pdfDraftRestoreCompleted || selectedPdfFile != null) && (prev == null || prev.pdfPath != next.pdfPath)) {
@@ -5147,6 +5219,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             val extractedTarget = WhatsAppDetailsParser.extractActvTargetNumber(result.actvCommand)
             if (extractedTarget.length == 10) {
                 prefs.manualActvTargetNumber = extractedTarget
+            }
+            // Merge live Vahan attached device mobiles (preserving any WhatsApp fallback slot if Vahan returned only 1)
+            val mergedMobiles = linkedSetOf<String>()
+            if (result.deviceMobile1.isNotBlank()) mergedMobiles.add(result.deviceMobile1)
+            if (result.deviceMobile2.isNotBlank()) mergedMobiles.add(result.deviceMobile2)
+            if (mergedMobiles.size < 2 && detectedDeviceMobile1.isNotBlank()) mergedMobiles.add(detectedDeviceMobile1)
+            if (mergedMobiles.size < 2 && detectedDeviceMobile2.isNotBlank()) mergedMobiles.add(detectedDeviceMobile2)
+            val mergedList = mergedMobiles.toList()
+            if (mergedList.isNotEmpty()) {
+                detectedDeviceMobile1 = mergedList.getOrElse(0) { "" }
+                detectedDeviceMobile2 = mergedList.getOrElse(1) { "" }
             }
             refreshManualActvCommandUi(detectedCommand = result.actvCommand)
             saveDraftInputs()

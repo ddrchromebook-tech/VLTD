@@ -397,7 +397,7 @@ class AutomationScriptsTest {
               "checks": [
                 "not-an-object",
                 null,
-                {"name":"E-SIM Details","passed":true,"rawPacket":null,"message":null,"timeOrValidity":"2029-01-01","fullRowText":""},
+                {"name":"E-SIM Details","passed":true,"rawPacket":null,"message":"Primary: 5759512345678, Secondary: 5759598765432","timeOrValidity":"2029-01-01","fullRowText":""},
                 {"name":"Activation SMS Response","passed":false,"rawPacket":"","message":"ACTV,654321_9999999999","timeOrValidity":null,"fullRowText":""}
               ]
             }
@@ -413,6 +413,8 @@ class AutomationScriptsTest {
         assertEquals("2029-01-01", parsed.esimValidity)
         assertEquals("654321", parsed.actvCode)
         assertEquals("ACTV,654321,9999999999", parsed.actvCommand)
+        assertEquals("5759512345678", parsed.deviceMobile1)
+        assertEquals("5759598765432", parsed.deviceMobile2)
     }
 
     private fun assertBalancedJsDelimiters(label: String, js: String) {

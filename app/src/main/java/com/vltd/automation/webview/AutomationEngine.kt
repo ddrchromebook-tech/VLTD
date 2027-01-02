@@ -3528,16 +3528,46 @@ class AutomationEngine(
                 actvCode = actvCode,
                 rawMessage = actvRawForTarget
             )
+            val imeiVal = obj.optNonNullString("imei")
+            val iccidVal = obj.optNonNullString("iccid")
+            val deviceSrNoVal = obj.optNonNullString("deviceSrNo")
+            val tableCells = jsonArrayToList(obj.optJSONArray("tableCells"))
+            val mobileSources = buildList {
+                actvRow?.let {
+                    add(it.message)
+                    add(it.fullRowText)
+                }
+                esimRow?.let {
+                    add(it.message)
+                    add(it.fullRowText)
+                }
+                tableCells.forEach { cell ->
+                    if (cell.isNotBlank() &&
+                        cell != imeiVal &&
+                        cell != iccidVal &&
+                        cell != deviceSrNoVal
+                    ) {
+                        add(cell)
+                    }
+                }
+            }
+            val deviceMobiles = WhatsAppDetailsParser.extractDeviceMobiles(
+                sources = mobileSources,
+                excludeIds = listOf(imeiVal, iccidVal, deviceSrNoVal),
+                allowUnlabeledFallback = true
+            )
 
             return ActivationStatusResult(
                 vehicleKey = obj.optNonNullString("vehicleKey"),
-                deviceSrNo = obj.optNonNullString("deviceSrNo"),
-                imei = obj.optNonNullString("imei"),
-                iccid = obj.optNonNullString("iccid"),
+                deviceSrNo = deviceSrNoVal,
+                imei = imeiVal,
+                iccid = iccidVal,
                 serviceProvider = obj.optNonNullString("serviceProvider"),
                 checks = checks,
                 actvCode = actvCode,
                 actvCommand = actvCommand,
+                deviceMobile1 = deviceMobiles.getOrElse(0) { "" },
+                deviceMobile2 = deviceMobiles.getOrElse(1) { "" },
                 esimValidity = esimRow?.timeOrValidity.orEmpty(),
                 hasFinalFormInputs = obj.optBoolean("hasFinalForm"),
                 vehicleLabel = obj.optNonNullString("vehicleLabel")

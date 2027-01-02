@@ -174,9 +174,13 @@ class AutomationScriptsTest {
 
         val remoteRead = AutomationScripts.gpsBullRemoteReadStatusJs("866192079458343")
         assertTrue("Must inspect Live Console badge, ← OK lines, and offline probe text", remoteRead.contains("onlineAndOk") && remoteRead.contains("consoleBadge") && remoteRead.contains("appears offline") && remoteRead.contains("device\\s+is\\s+live"))
+        assertTrue("Must never trigger isNotAllowed while probing or live", remoteRead.contains("!isProbing && !isConnectedLive"))
 
         val remoteDisconnect = AutomationScripts.gpsBullRemoteDisconnectJs()
         assertTrue("Must cleanly click Disconnect on /ota/remote", remoteDisconnect.contains("CLICKED_DISCONNECT"))
+
+        assertTrue(AutomationEngine.isGpsBullActvCooldownMessage("Send failed An activation command was sent to this device at 15:28:51. Please wait a few minutes before sending again."))
+        assertFalse(AutomationEngine.isGpsBullActvCooldownMessage("Invalid IMEI"))
 
         val hook = AutomationScripts.installVahanResilienceHookJs()
         assertTrue("Must inject OTP dialog mobile-fit CSS", hook.contains("vltd-mobile-fit"))
@@ -408,6 +412,7 @@ class AutomationScriptsTest {
         assertTrue(parsed.esimPassed)
         assertEquals("2029-01-01", parsed.esimValidity)
         assertEquals("654321", parsed.actvCode)
+        assertEquals("ACTV,654321,9999999999", parsed.actvCommand)
     }
 
     private fun assertBalancedJsDelimiters(label: String, js: String) {

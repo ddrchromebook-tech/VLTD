@@ -2,7 +2,7 @@
 
 Android companion app (Android 7–15 / API 24–35) for authorized VLTD Fitment Centers (RFCs) to streamline **Vahan Parivahan (`https://vahan.parivahan.gov.in/vltdmaker/vahan`) VLTD Maker** and **GPSBull OTA** workflows with a **CGM-matched Slate (`#161E27`) & Warm Bronze (`#8A6834`) theme**, CGM typography/font sizing, crisp adaptive + monochrome + full-density (`mdpi`–`xxxhdpi`) launcher icons, edge-to-edge Android 15 layout support, 3-tab Bottom Navigation (`Automate` / `Browser` / `Settings`), Doze-resilient **All-Day Background Vahan Keep-Alive**, live Activity Log, and hardened GitHub updates.
 
-## Features (`v1.3.12`)
+## Features (`v1.3.13`)
 
 1. **CGM Theme, Font Sizing & 3-Tab Navigation (`Automate` / `Browser` / `Settings`):**
    - **Automate:** 4-mode toggle (`Add VLTD` | `Activate` | `Simulate` | `Receipt`), live **Portal Sessions** card with all-day keep-alive status, clean 12dp CGM Material Cards, monospace parsed preview, substring-searchable State & Gujarat RTO dropdowns, and always-visible live status strip.
@@ -43,7 +43,7 @@ Uses the bundled Gradle 8.13 wrapper (`JDK 17`, Android SDK `35`):
 - **Release Signing (Optional):** Provide `VLTD_KEYSTORE_PATH`, `VLTD_KEYSTORE_PASS`, `VLTD_KEY_ALIAS`, and `VLTD_KEY_PASS` via environment variables or a local (gitignored) `keystore.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Release builds enable R8 minification, resource shrinking, and v2+v3 APK signing.
 
 ## Latest Release
-- **APK:** [VLTD-Automation-v1.3.12.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (release-signed, non-debuggable, attached to GitHub Releases).
+- **APK:** [VLTD-Automation-v1.3.13.apk](https://github.com/ddrchromebook-tech/VLTD/releases/latest) (release-signed, non-debuggable, attached to GitHub Releases).
 
 ## Publishing a New Update
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and build with the **same signing keystore** (`assembleRelease` with release keystore configured, or `assembleDebug` only for internal testing).

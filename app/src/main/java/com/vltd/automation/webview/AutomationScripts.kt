@@ -1857,7 +1857,7 @@ object AutomationScripts {
             for (var i = 0; i < alerts.length; i++) {
                 if (!isVis(alerts[i])) continue;
                 var txt = (alerts[i].innerText || alerts[i].textContent || '').replace(/\s+/g, ' ').trim();
-                if (txt && /unauthori|expired|invalid|failed|error|denied|forbidden/i.test(txt)) {
+                if (txt && /unauthori|expired|invalid|failed|error|denied|forbidden|activation command was sent|wait a few minutes|before sending again/i.test(txt)) {
                     errorAlert = txt;
                     break;
                 }
@@ -2033,9 +2033,10 @@ object AutomationScripts {
             } catch (e1) {
                 try { cmdCtrl.scrollIntoView(false); } catch (e2) {}
             }
-            // Avoid accidentally closing an already-open combobox/modal on retry
+            // Avoid accidentally closing an already-open visible combobox/modal on retry
+            var openPopups = document.querySelectorAll('[role="listbox"], [data-combobox-dropdown], .mantine-Combobox-dropdown, [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
             var alreadyExpanded = cmdCtrl.getAttribute('aria-expanded') === 'true' ||
-                !!document.querySelector('[role="listbox"]:not([style*="display: none"]), [data-combobox-dropdown]:not([style*="display: none"]), .mantine-Combobox-dropdown:not([style*="display: none"]), [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
+                Array.from(openPopups).some(function(el) { return isVis(el); });
             if (!alreadyExpanded) {
                 try { cmdCtrl.focus(); } catch (ignore) {}
                 try {
@@ -2325,8 +2326,9 @@ object AutomationScripts {
             } catch (e1) {
                 try { stateCtrl.scrollIntoView(false); } catch (e2) {}
             }
+            var openPopups = document.querySelectorAll('[role="listbox"], [data-combobox-dropdown], .mantine-Combobox-dropdown, [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
             var alreadyExpanded = stateCtrl.getAttribute('aria-expanded') === 'true' ||
-                !!document.querySelector('[role="listbox"]:not([style*="display: none"]), [data-combobox-dropdown]:not([style*="display: none"]), .mantine-Combobox-dropdown:not([style*="display: none"]), [role="dialog"], .mantine-Drawer-content, .mantine-Modal-content');
+                Array.from(openPopups).some(function(el) { return isVis(el); });
             if (!alreadyExpanded) {
                 try { stateCtrl.focus(); } catch (ignore) {}
                 try {
@@ -2923,16 +2925,35 @@ object AutomationScripts {
                 hasConsoleOk = true;
             }
 
-            var isNotAllowed = /not allowed|allocated\s*\/\s*sold to you|forbidden/i.test(bodyLower);
             var isConnectedLive = /connected\s*[\u2014\-]\s*device\s+live/i.test(bodyLower) || consoleBadge === 'live';
-            var isOfflineError = !isNotAllowed && (
-                /did not answer the live probe|appears offline|connection closed|session ended by server/i.test(bodyLower) ||
-                consoleBadge === 'error'
-            );
-            var isProbing = !isConnectedLive && !isOfflineError && !isNotAllowed && (
+            var isProbing = !isConnectedLive && (
                 consoleBadge === 'connecting' ||
                 consoleBadge === 'reconnecting' ||
                 /connecting to server|probing device|joining device channel|sending getlive probe|reconnecting/i.test(bodyLower)
+            );
+
+            var errorAlert = '';
+            var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
+            for (var a = 0; a < alerts.length; a++) {
+                if (!isVis(alerts[a])) continue;
+                var at = (alerts[a].innerText || alerts[a].textContent || '').replace(/\s+/g, ' ').trim();
+                if (at && /unauthori|expired|invalid|failed|error|denied|forbidden|not allowed/i.test(at)) {
+                    errorAlert = at.slice(0, 180);
+                    break;
+                }
+            }
+
+            // Only treat as "Not allowed" when NOT actively connecting/probing/live AND an actual error banner/state reports it
+            var notAllowedRe = /not allowed\s*[\u2014\-]\s*you can connect only|allocated\s*\/\s*sold to you/i;
+            var isNotAllowed = !isProbing && !isConnectedLive && (
+                (errorAlert !== '' && /not allowed|allocated\s*\/\s*sold to you|forbidden/i.test(errorAlert)) ||
+                (consoleBadge === 'error' && (notAllowedRe.test(bodyLower) || /forbidden/i.test(bodyLower))) ||
+                notAllowedRe.test(bodyLower)
+            );
+
+            var isOfflineError = !isNotAllowed && !isProbing && !isConnectedLive && (
+                /did not answer the live probe|appears offline|connection closed|session ended by server/i.test(bodyLower) ||
+                consoleBadge === 'error'
             );
 
             var allBtns = Array.from(document.querySelectorAll('button'));
@@ -2943,19 +2964,8 @@ object AutomationScripts {
                 return isVis(b) && (b.innerText || b.textContent || '').trim().toLowerCase() === 'connect';
             });
 
-            var errorAlert = '';
-            var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
-            for (var a = 0; a < alerts.length; a++) {
-                if (!isVis(alerts[a])) continue;
-                var at = (alerts[a].innerText || alerts[a].textContent || '').replace(/\s+/g, ' ').trim();
-                if (at && /unauthori|expired|invalid|failed|error|denied|forbidden|not allowed/i.test(at)) {
-                    errorAlert = at;
-                    break;
-                }
-            }
-
             var statusDetail = '';
-            var mStatus = bodyTxt.match(/(?:Connected\s*[\u2014\-]\s*device\s+live|Device did not answer[^.]+\.|Not allowed[^.]+\.|Probing device[^.]*|Connecting to server[^.]*|Connection closed\.|Not connected)/i);
+            var mStatus = bodyTxt.match(/(?:Connected\s*[\u2014\-]\s*device\s+live|Device did not answer[^.\u2026\n]{0,100}|Not allowed[^.\u2026\n]{0,100}|Probing device[^.\u2026\n]{0,80}|Connecting to server[^.\u2026\n]{0,80}|Connection closed|Not connected)/i);
             if (mStatus && mStatus[0]) statusDetail = mStatus[0].trim();
 
             var onlineAndOk = !hasLoginForm && !jwtExpired && !isNotAllowed && !isOfflineError &&

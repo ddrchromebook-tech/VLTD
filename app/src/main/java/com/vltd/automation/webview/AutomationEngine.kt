@@ -11,6 +11,7 @@ import com.vltd.automation.model.BannerSeverity
 import com.vltd.automation.model.PortalTab
 import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.model.SavedFileEntry
+import com.vltd.automation.model.VahanLoginProfile
 import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
 import com.vltd.automation.service.VahanSessionKeepAliveState
@@ -67,6 +68,7 @@ class AutomationEngine(
         fun onExpectReceiptTransfer(transferId: String) {}
         fun onClearReceiptTransfer(transferId: String) {}
         fun onStopBackgroundSimulator() {}
+        fun onManualActvCommandReady(command: String, code6: String) {}
         fun onRequestScreenshotWindow(): Window? = null
     }
 
@@ -1262,12 +1264,17 @@ class AutomationEngine(
         autoPollForSevenGreen: Boolean,
         autoSimulatePackets: Boolean = prefs.autoSimulatePackets,
         enableGpsBullOta: Boolean = prefs.gpsBullOtaEnabled,
+        activeProfile: VahanLoginProfile = prefs.activeVahanProfile,
         simulatorEndpoint: VltdTcpEndpoint = prefs.currentSimulatorEndpoint(),
         simulatorLat: Double = prefs.simLatitude,
         simulatorLon: Double = prefs.simLongitude
     ) {
         val pollMs = prefs.pollIntervalSeconds * 1000L
         val safeEndpoint = simulatorEndpoint.normalized()
+        // Traxsmart uses manual ACTV command — never invoke GPSBull OTA portal for Traxsmart
+        val effectiveGpsBullOta = enableGpsBullOta && activeProfile == VahanLoginProfile.BULL
+        val isTraxsmartManualActv = activeProfile == VahanLoginProfile.TRAXSMART
+        var manualActvEmittedCode = ""
         var finishedWithStatus = false
 
         suspend fun pollStatusWithTolerance(): ActivationStatusResult? {
@@ -1381,8 +1388,8 @@ class AutomationEngine(
             // Step 1: Fetch live Activation Status from Vahan Parivahan portal
             var status = pollStatusWithTolerance() ?: return
 
-            // Step 2 (Optional): E-SIM wait + Official GPSBull OTA ACTV SMS
-            if (enableGpsBullOta) {
+            // Step 2 (Optional): E-SIM wait + Official GPSBull OTA ACTV SMS (Bull profile only)
+            if (effectiveGpsBullOta) {
                 val esimDeadline = System.currentTimeMillis() + MAX_ESIM_WAIT_MS
                 var waitCycle = 0
                 while (!status.esimPassed) {
@@ -1445,7 +1452,12 @@ class AutomationEngine(
                             return
                         }
 
-                        val otaOk = sendOtaVltdActivation(imei, actvCode, keepRunning = true)
+                        val otaOk = sendOtaVltdActivation(
+                            imei = imei,
+                            actvCode = actvCode,
+                            keepRunning = true,
+                            vahanVehicleNoForCooldownCheck = vehicleNo
+                        )
                         if (!otaOk) {
                             finishedWithStatus = true
                             return
@@ -1512,7 +1524,34 @@ class AutomationEngine(
                     }
 
                     val fivePacketsGreen = VltdPacketBuilder.allFiveDevicePacketsPassed(status)
-                    if (!enableGpsBullOta && autoSimulatePackets && fivePacketsGreen) {
+
+                    // Traxsmart manual ACTV mode: once all 5 device packets + E-SIM are green (6/7),
+                    // emit & auto-copy `ACTV,<6-digits>,<target>` and keep waiting until user's manual ACTV turns 7/7!
+                    if (isTraxsmartManualActv && fivePacketsGreen && status.esimPassed && !status.actvSmsPassed) {
+                        val code6 = status.actvCode.ifBlank { overrideActvCode }.trim()
+                        val fullCmd = status.actvCommand.ifBlank {
+                            WhatsAppDetailsParser.buildManualActvCommand(
+                                actvCode = code6,
+                                fallbackTarget = prefs.manualActvTargetNumber
+                            )
+                        }
+                        if (code6.length == 6 && fullCmd.isNotBlank() && code6 != manualActvEmittedCode) {
+                            manualActvEmittedCode = code6
+                            listener.onManualActvCommandReady(fullCmd, code6)
+                        }
+                        pollCount++
+                        val cmdMsg = if (fullCmd.isNotBlank()) {
+                            "Traxsmart 6/7 GREEN! Manual ACTV copied: $fullCmd — send manually, waiting for 7/7 (poll #$pollCount)..."
+                        } else {
+                            "Traxsmart 6/7 GREEN! Waiting for 6-digit ACTV code from Vahan (poll #$pollCount)..."
+                        }
+                        listener.onStatus(cmdMsg, BannerSeverity.RUNNING, isRunning = true)
+                        delay(maxOf(pollMs, 3_000L))
+                        status = pollStatusWithTolerance() ?: return
+                        continue
+                    }
+
+                    if (!effectiveGpsBullOta && !isTraxsmartManualActv && autoSimulatePackets && fivePacketsGreen) {
                         // All 5 simulated packets are GREEN; allow up to 2 quick refreshes in case
                         // Vahan auto-completes E-SIM/ACTV SMS, then finish cleanly.
                         if (postFiveGreenRechecks >= 2) {
@@ -1563,6 +1602,24 @@ class AutomationEngine(
             // Step 5: If all 7 checks are green, auto-fill checkboxes + Name & Mobile, pause for OTP
             if (status.allSevenPassed) {
                 fillFinalActivationDetails(customerName, customerMobile)
+            } else if (isTraxsmartManualActv && !status.actvSmsPassed) {
+                val code6 = status.actvCode.ifBlank { overrideActvCode }.trim()
+                val fullCmd = status.actvCommand.ifBlank {
+                    WhatsAppDetailsParser.buildManualActvCommand(
+                        actvCode = code6,
+                        fallbackTarget = prefs.manualActvTargetNumber
+                    )
+                }
+                if (code6.length == 6 && fullCmd.isNotBlank() && code6 != manualActvEmittedCode) {
+                    manualActvEmittedCode = code6
+                    listener.onManualActvCommandReady(fullCmd, code6)
+                }
+                val traxMsg = if (fullCmd.isNotBlank()) {
+                    "Traxsmart (${status.passedCount}/7 green) — Manual ACTV command ready & copied: $fullCmd"
+                } else {
+                    "Traxsmart (${status.passedCount}/7 green) — Tap Check Status once E-SIM is green for 6-digit ACTV code."
+                }
+                listener.onStatus(traxMsg, BannerSeverity.SUCCESS, isRunning = false)
             } else if (autoSimulatePackets && VltdPacketBuilder.allFiveDevicePacketsPassed(status)) {
                 listener.onStatus(
                     "All 5/5 simulated VLTD packets GREEN (${status.passedCount}/7 total)! Enable GPSBull OTA if E-SIM/ACTV SMS is needed.",
@@ -1571,8 +1628,8 @@ class AutomationEngine(
                 )
             } else {
                 val note = when {
-                    enableGpsBullOta && status.actvSmsPassed -> "ACTV SMS GREEN"
-                    enableGpsBullOta -> "OTA OK (SMS may take 15-60s to reflect)"
+                    effectiveGpsBullOta && status.actvSmsPassed -> "ACTV SMS GREEN"
+                    effectiveGpsBullOta -> "OTA OK (SMS may take 15-60s to reflect)"
                     autoSimulatePackets -> "VLTD packets pushed to ${safeEndpoint.host}:${safeEndpoint.primaryPort}/:${safeEndpoint.emergencyPort}"
                     else -> "Status checked"
                 }
@@ -1946,7 +2003,8 @@ class AutomationEngine(
     suspend fun sendOtaVltdActivation(
         imei: String,
         actvCode: String,
-        keepRunning: Boolean = false
+        keepRunning: Boolean = false,
+        vahanVehicleNoForCooldownCheck: String = ""
     ): Boolean {
         val cleanImei = imei.trim()
         val cleanCode = actvCode.trim()
@@ -2179,8 +2237,82 @@ class AutomationEngine(
             listener.onStatus("Could not click Send to Device ($sendRes).", BannerSeverity.ERROR, false)
             return false
         }
+
+        // Wait briefly & inspect immediate GPSBull toast (e.g., cooldown "An activation command was sent to this device at...")
+        delay(1_800L)
+        var postClickRaw = evalJs(gpsBullWebView, AutomationScripts.checkGpsBullStateJs())
+        var postClickObj = runCatching { JSONObject(postClickRaw) }.getOrNull()
+        var immediateErr = postClickObj?.optNonNullString("errorAlert").orEmpty()
+
+        if (immediateErr.isNotBlank() && isGpsBullActvCooldownMessage(immediateErr)) {
+            // Cooldown active: periodically check if earlier ACTV already turned Vahan ACTV SMS GREEN, else retry Send cleanly
+            var cooldownCycle = 0
+            while (cooldownCycle < MAX_COOLDOWN_RETRY_CYCLES) {
+                currentCoroutineContext().ensureActive()
+                cooldownCycle++
+                if (vahanVehicleNoForCooldownCheck.isNotBlank()) {
+                    listener.onStatus(
+                        "GPSBull cooldown ($cooldownCycle/$MAX_COOLDOWN_RETRY_CYCLES) — checking if earlier ACTV already passed on Vahan...",
+                        BannerSeverity.RUNNING,
+                        isRunning = true
+                    )
+                    val vahanCheck = checkActivationStatus(vahanVehicleNoForCooldownCheck, keepRunning = true)
+                    if (vahanCheck?.actvSmsPassed == true) {
+                        listener.onStatus(
+                            "Earlier ACTV command already turned ACTV SMS GREEN on Vahan!",
+                            BannerSeverity.RUNNING,
+                            isRunning = true
+                        )
+                        return true
+                    }
+                    listener.onSwitchPortal(PortalTab.GPSBULL)
+                }
+
+                val waitSec = 30
+                for (rem in waitSec downTo 1 step 5) {
+                    currentCoroutineContext().ensureActive()
+                    listener.onStatus(
+                        "GPSBull cooldown: ACTV was recently sent — waiting ${rem}s before retry ($cooldownCycle/$MAX_COOLDOWN_RETRY_CYCLES)...",
+                        BannerSeverity.RUNNING,
+                        isRunning = true
+                    )
+                    delay(minOf(5, rem) * 1_000L)
+                }
+
+                // Re-attempt clicking Send to 1 device on /ota/send (reload cleanly if needed)
+                val retrySend = evalJs(gpsBullWebView, AutomationScripts.gpsBullClickSendToDeviceJs())
+                if (retrySend != "CLICKED") {
+                    listener.onStatus(
+                        "GPSBull cooldown elapsed — please retry OTA if command did not send ($retrySend).",
+                        BannerSeverity.WARNING,
+                        isRunning = false
+                    )
+                    return false
+                }
+                delay(1_800L)
+                postClickRaw = evalJs(gpsBullWebView, AutomationScripts.checkGpsBullStateJs())
+                postClickObj = runCatching { JSONObject(postClickRaw) }.getOrNull()
+                immediateErr = postClickObj?.optNonNullString("errorAlert").orEmpty()
+                if (immediateErr.isBlank()) break
+                if (!isGpsBullActvCooldownMessage(immediateErr)) {
+                    listener.onStatus("GPSBull reported error: $immediateErr", BannerSeverity.ERROR, false)
+                    return false
+                }
+            }
+            if (immediateErr.isNotBlank()) {
+                listener.onStatus(
+                    "GPSBull cooldown still active: $immediateErr",
+                    BannerSeverity.WARNING,
+                    isRunning = false
+                )
+                return false
+            }
+        } else if (immediateErr.isNotBlank()) {
+            listener.onStatus("GPSBull reported error: $immediateErr", BannerSeverity.ERROR, false)
+            return false
+        }
+
         listener.onStatus("OTA 3/5 ACTV command sent! Checking Post-ACTV device online status...", BannerSeverity.RUNNING, true)
-        delay(1_500L)
 
         // Step 4 (Post-ACTV): Verify device comes ONLINE & Live Console shows OK in Remote Access after sending ACTV
         val postOnlineOk = waitForDeviceOnlineInRemoteAccess(
@@ -2230,7 +2362,7 @@ class AutomationEngine(
                 return false
             }
             val alertMsg = stateObj?.optNonNullString("errorAlert").orEmpty()
-            if (alertMsg.isNotBlank() && attempt <= 2) {
+            if (alertMsg.isNotBlank() && attempt <= 2 && !isGpsBullActvCooldownMessage(alertMsg)) {
                 listener.onStatus("GPSBull reported error: $alertMsg", BannerSeverity.ERROR, false)
                 return false
             }
@@ -2612,23 +2744,48 @@ class AutomationEngine(
             var savedEntry: SavedFileEntry? = null
             var bridgeSaveError = ""
 
-            // Path A: URL captured (GET download, trusted Vahan blob:/PDF data:, or .xhtml POST download)
+            // Path A: URL captured (printable HTML certificate, GET download, trusted Vahan blob:/PDF data:, or .xhtml POST download)
             if (capturedUrl.isNotBlank()) {
                 val resolved = UrlValidator.resolveAgainst(pageUrl, capturedUrl)
+                val looksHtmlReceiptUrl = resolved.contains("printFitmentReceipt", ignoreCase = true) ||
+                    (resolved.contains(".xhtml", ignoreCase = true) &&
+                        !resolved.contains("dynamiccontent", ignoreCase = true) &&
+                        !resolved.contains("pfdrid", ignoreCase = true) &&
+                        capturedSignal?.mimeType?.contains("pdf", ignoreCase = true) != true)
+
                 if (UrlValidator.isTrustedVahanBlobUrl(resolved) || UrlValidator.isPdfDataUrl(resolved)) {
                     listener.onStatus("Extracting receipt PDF bytes for $targetVeh...", BannerSeverity.RUNNING, true)
                     val bridgeRes = fetchReceiptViaInPageBridge(resolved, targetVeh)
                     savedEntry = bridgeRes.getOrNull()
                     bridgeSaveError = bridgeRes.exceptionOrNull()?.message.orEmpty()
+                } else if (looksHtmlReceiptUrl && UrlValidator.isTrustedVahanUrl(resolved)) {
+                    // Vahan opened an HTML printable certificate (e.g., printFitmentReceipt.xhtml) — load & capture as single-page A4 PDF!
+                    listener.onStatus("Loading Fitment Certificate for $targetVeh...", BannerSeverity.RUNNING, true)
+                    val certNav = navigateAndWait(vahanWebView, PortalTab.VAHAN, resolved)
+                    if (certNav is NavResult.Loaded && !isVahanSessionExpiredUrl(certNav.url)) {
+                        waitForVahanIdle(6_000L)
+                        delay(250)
+                        val certCheckRaw = evalJs(vahanWebView, AutomationScripts.checkPrintableReceiptPageJs())
+                        val certCheck = runCatching { JSONObject(certCheckRaw) }.getOrNull()
+                        if (certCheck?.optBoolean("isPrintableHtml") == true) {
+                            listener.onStatus("Saving single-page A4 Fitment Receipt PDF for $targetVeh...", BannerSeverity.RUNNING, true)
+                            val capRes = captureCurrentPrintableReceipt(targetVeh, preferHint = false)
+                            savedEntry = capRes.getOrNull()
+                            bridgeSaveError = capRes.exceptionOrNull()?.message.orEmpty()
+                        }
+                    } else if (handleExpiredDuringFlow()) {
+                        return null
+                    }
                 } else if (UrlValidator.isTrustedVahanDownloadUrl(resolved)) {
                     listener.onStatus("Downloading & renaming PDF for $targetVeh...", BannerSeverity.RUNNING, true)
                     val ua = withContext(Dispatchers.Main) { vahanWebView.settings.userAgentString }
                     val dlRes = storage.downloadAndRenameReceiptPdf(resolved, ua, targetVeh, refererUrl = pageUrl)
                     savedEntry = dlRes.getOrNull()
 
-                    // If GET failed (common when PrimeFaces <p:fileDownload> returned PDF on POST to .xhtml!), replay POST in-page
+                    // If GET failed (PrimeFaces <p:fileDownload> POST OR printable HTML receipt page), try POST stream then HTML capture
                     if (savedEntry == null) {
                         val dlErr = dlRes.exceptionOrNull()
+                        val wasHtmlResponse = dlErr?.message?.contains("HTML instead of PDF", ignoreCase = true) == true
                         val likelyJsfPost = dlErr !is SecurityException && (
                             resolved.contains(".xhtml", ignoreCase = true) ||
                                 capturedSignal?.mimeType?.contains("pdf", ignoreCase = true) == true
@@ -2638,6 +2795,22 @@ class AutomationEngine(
                             val bridgeRes = fetchReceiptViaInPageBridge("", targetVeh)
                             savedEntry = bridgeRes.getOrNull()
                             bridgeSaveError = bridgeRes.exceptionOrNull()?.message.orEmpty()
+                        }
+                        if (savedEntry == null && wasHtmlResponse && UrlValidator.isTrustedVahanUrl(resolved)) {
+                            // Load the HTML receipt URL in WebView and capture as A4 PDF instead of failing!
+                            val certNav = navigateAndWait(vahanWebView, PortalTab.VAHAN, resolved)
+                            if (certNav is NavResult.Loaded && !isVahanSessionExpiredUrl(certNav.url)) {
+                                waitForVahanIdle(6_000L)
+                                delay(250)
+                                val certCheckRaw = evalJs(vahanWebView, AutomationScripts.checkPrintableReceiptPageJs())
+                                val certCheck = runCatching { JSONObject(certCheckRaw) }.getOrNull()
+                                if (certCheck?.optBoolean("isPrintableHtml") == true) {
+                                    listener.onStatus("Saving single-page A4 Fitment Receipt PDF for $targetVeh...", BannerSeverity.RUNNING, true)
+                                    val capRes = captureCurrentPrintableReceipt(targetVeh, preferHint = false)
+                                    savedEntry = capRes.getOrNull()
+                                    if (savedEntry != null) bridgeSaveError = ""
+                                }
+                            }
                         }
                         if (savedEntry == null) {
                             if (handleExpiredDuringFlow()) return null
@@ -3284,7 +3457,16 @@ class AutomationEngine(
         internal const val MAX_ESIM_WAIT_MS = 20 * 60 * 1000L
         internal const val MAX_SEVEN_GREEN_WAIT_MS = 25 * 60 * 1000L
         internal const val MAX_REMOTE_ONLINE_WAIT_MS = 5 * 60 * 1000L
+        internal const val MAX_COOLDOWN_RETRY_CYCLES = 8
         internal const val SIM_STEP_DELAY_MS = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS
+
+        internal fun isGpsBullActvCooldownMessage(msg: String): Boolean {
+            val lower = msg.lowercase(Locale.ROOT)
+            return lower.contains("activation command was sent") ||
+                lower.contains("wait a few minutes") ||
+                lower.contains("before sending again") ||
+                lower.contains("cooldown")
+        }
         internal const val MAX_SIM_CONSECUTIVE_FAIL_CYCLES = 3
         internal const val MAX_CHUNKED_UPLOAD_BYTES = 10L * 1024L * 1024L
         internal const val BASE64_CHUNK_CHARS = 128 * 1024
@@ -3339,6 +3521,13 @@ class AutomationEngine(
             val actvCode = WhatsAppDetailsParser.extractActvCode(actvRow?.message.orEmpty())
                 .ifBlank { WhatsAppDetailsParser.extractActvCode(actvRow?.rawPacket.orEmpty()) }
                 .ifBlank { WhatsAppDetailsParser.extractActvCode(actvRow?.fullRowText.orEmpty()) }
+            val actvRawForTarget = actvRow?.message.orEmpty()
+                .ifBlank { actvRow?.rawPacket.orEmpty() }
+                .ifBlank { actvRow?.fullRowText.orEmpty() }
+            val actvCommand = WhatsAppDetailsParser.buildManualActvCommand(
+                actvCode = actvCode,
+                rawMessage = actvRawForTarget
+            )
 
             return ActivationStatusResult(
                 vehicleKey = obj.optNonNullString("vehicleKey"),
@@ -3348,6 +3537,7 @@ class AutomationEngine(
                 serviceProvider = obj.optNonNullString("serviceProvider"),
                 checks = checks,
                 actvCode = actvCode,
+                actvCommand = actvCommand,
                 esimValidity = esimRow?.timeOrValidity.orEmpty(),
                 hasFinalFormInputs = obj.optBoolean("hasFinalForm"),
                 vehicleLabel = obj.optNonNullString("vehicleLabel")

@@ -198,18 +198,64 @@
                                     android:id="@+id/btnStopAutomation"
                                     style="@style/Widget.Material3.Button.TonalButton"
                                     android:layout_width="wrap_content"
-                                    android:layout_height="48dp"
+                                    android:layout_height="40dp"
+                                    android:layout_marginEnd="6dp"
                                     android:contentDescription="@string/cd_stop_automation"
-                                    android:insetTop="6dp"
-                                    android:insetBottom="6dp"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
                                     android:minWidth="48dp"
-                                    android:paddingHorizontal="12dp"
+                                    android:paddingHorizontal="10dp"
                                     android:text="@string/btn_stop"
                                     android:textColor="@color/vltd_error"
                                     android:textSize="12sp"
                                     android:visibility="gone"
                                     app:backgroundTint="@color/vltd_error_bg" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnClearAllTabs"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="40dp"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
+                                    android:minWidth="48dp"
+                                    android:paddingHorizontal="12dp"
+                                    android:text="@string/btn_clear_all"
+                                    android:textColor="@color/vltd_error"
+                                    android:textSize="12sp" />
                             </LinearLayout>
+
+                            <com.google.android.material.button.MaterialButtonToggleGroup
+                                android:id="@+id/toggleVahanProfile"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                app:checkedButton="@id/btnProfileBull"
+                                app:selectionRequired="true"
+                                app:singleSelection="true">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnProfileBull"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_weight="1"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
+                                    android:text="@string/profile_bull"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnProfileTraxsmart"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_weight="1"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
+                                    android:text="@string/profile_traxsmart"
+                                    android:textSize="12sp" />
+                            </com.google.android.material.button.MaterialButtonToggleGroup>
 
                             <LinearLayout
                                 android:layout_width="match_parent"
@@ -912,6 +958,58 @@
                                     android:text="@string/activation_detail_default"
                                     android:textColor="@color/vltd_muted"
                                     android:textSize="12sp" />
+
+                                <LinearLayout
+                                    android:id="@+id/layoutManualActvCommand"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:background="@color/vltd_surface"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal"
+                                    android:paddingHorizontal="10dp"
+                                    android:paddingVertical="8dp"
+                                    android:visibility="gone">
+
+                                    <LinearLayout
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:orientation="vertical">
+
+                                        <TextView
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:text="@string/label_manual_actv_cmd"
+                                            android:textColor="@color/vltd_muted"
+                                            android:textSize="11sp" />
+
+                                        <TextView
+                                            android:id="@+id/tvManualActvCommand"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginTop="2dp"
+                                            android:fontFamily="monospace"
+                                            android:text="@string/manual_actv_placeholder"
+                                            android:textColor="@color/vltd_primary"
+                                            android:textIsSelectable="true"
+                                            android:textSize="14sp"
+                                            android:textStyle="bold" />
+                                    </LinearLayout>
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnCopyActvCommand"
+                                        style="@style/Widget.Material3.Button.TonalButton"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="40dp"
+                                        android:layout_marginStart="8dp"
+                                        android:insetTop="2dp"
+                                        android:insetBottom="2dp"
+                                        android:minWidth="48dp"
+                                        android:paddingHorizontal="12dp"
+                                        android:text="@string/btn_copy_actv"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
                             </LinearLayout>
                         </com.google.android.material.card.MaterialCardView>
 
@@ -1984,6 +2082,38 @@
                                 android:textColor="@color/vltd_muted"
                                 android:textSize="11sp" />
 
+                            <com.google.android.material.button.MaterialButtonToggleGroup
+                                android:id="@+id/toggleSettingsVahanProfile"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                app:checkedButton="@id/btnSettingsProfileBull"
+                                app:selectionRequired="true"
+                                app:singleSelection="true">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnSettingsProfileBull"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_weight="1"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
+                                    android:text="@string/profile_bull"
+                                    android:textSize="12sp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnSettingsProfileTraxsmart"
+                                    style="@style/Widget.Material3.Button.OutlinedButton"
+                                    android:layout_width="0dp"
+                                    android:layout_height="40dp"
+                                    android:layout_weight="1"
+                                    android:insetTop="2dp"
+                                    android:insetBottom="2dp"
+                                    android:text="@string/profile_traxsmart"
+                                    android:textSize="12sp" />
+                            </com.google.android.material.button.MaterialButtonToggleGroup>
+
                             <com.google.android.material.textfield.TextInputLayout
                                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                                 android:layout_width="match_parent"
@@ -2452,12 +2582,13 @@
             </ScrollView>
         </FrameLayout>
 
-        <!-- Persistent compact live status strip (exact CGM 13sp style) -->
+        <!-- Live status strip (hidden when idle; appears only for active workflow/waiting messages) -->
         <View
             android:id="@+id/dividerStatusTop"
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:background="@color/vltd_outline" />
+            android:background="@color/vltd_outline"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tvLastStatus"
@@ -2470,7 +2601,8 @@
             android:paddingVertical="6dp"
             android:text="@string/last_status_default"
             android:textColor="@color/vltd_text"
-            android:textSize="13sp" />
+            android:textSize="13sp"
+            android:visibility="gone" />
 
         <View
             android:id="@+id/dividerStatusBottom"

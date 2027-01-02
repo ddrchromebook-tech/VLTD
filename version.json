@@ -1,8 +1,8 @@
 {
-  "versionCode": 19,
-  "versionName": "1.3.12",
-  "title": "VLTD Automation v1.3.12",
-  "changelog": "- GPSBull Remote Access + Live Console Pre-ACTV & Post-ACTV Verification: before AND after sending the ACTV command, automatically opens https://iotportal.gpsbull.com:8443/ota/remote, enters the 15-digit IMEI, connects the SignalR GETLIVE probe, and waits until the device is ONLINE and Live Console shows live / OK\n- Live Bottom-Bar Waiting Status: while a device is offline or not replying yet, displays continuous waiting & retry status in the bottom status strip and auto-retries Disconnect -> Connect until the device comes online (cancellable anytime via STOP), then confirms ACTV OK in Recent Commands\n- Includes direct in-app APK updates (no GitHub browser redirect), unclipped single-page A4 Fitment Receipt PDF/Print, and all live-verified Vahan upload fixes",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.12/VLTD-Automation-v1.3.12.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.12"
+  "versionCode": 20,
+  "versionName": "1.3.13",
+  "title": "VLTD Automation v1.3.13",
+  "changelog": "- Fixed GPSBull Remote Access false 'denied' error while SignalR is actively connecting/probing ('Server link up') & capped statusDetail text\n- Fixed GPSBull ACTV cooldown error ('An activation command was sent to this device at ... Please wait a few minutes'): checks if Vahan ACTV SMS already turned green and waits/retries automatically instead of aborting\n- Fixed 'Download failed: Response was HTML instead of PDF' when opening Vahan's HTML printFitmentReceipt.xhtml page (now loads & captures as single-page A4 <= 80 KB PDF cleanly)\n- Added Dual Vahan Login Profiles (Bull & Traxsmart) with 1-tap switcher in Portal Sessions, Settings & Quick Login dialog — Traxsmart automatically skips GPSBull OTA, detects the 6-digit ACTV code, updates only the middle 6 digits in ACTV,<6-digits>,9002481874, auto-copies it once 6/7 checks turn green, and polls until 7/7 OTP\n- UI polish: top alert banner auto-dismisses after 3s & supports left/right swipe-to-dismiss, removed idle bottom 'Ready — Login on Vahan' strip, and added Clear All button above Open Browser to clear both Add VLTD & Activation tabs",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.13/VLTD-Automation-v1.3.13.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.13"
 }

@@ -22,6 +22,9 @@
 
     <!-- Portal Sessions Card -->
     <string name="section_portal_sessions">Portal Sessions</string>
+    <string name="btn_clear_all">Clear All</string>
+    <string name="profile_bull">Bull</string>
+    <string name="profile_traxsmart">Traxsmart</string>
     <string name="btn_stop">STOP</string>
     <string name="cd_stop_automation">Stop running automation</string>
     <string name="session_badge_default">CAPTCHA Login Required (tap Open Browser)</string>
@@ -81,7 +84,11 @@
     <string name="btn_run_esim_ota">Run Auto-Simulate → 7/7 Flow</string>
     <string name="btn_run_esim_ota_with_gpsbull">Run E-SIM → OTA → Simulate Flow</string>
     <string name="btn_run_esim_ota_only">Run E-SIM → OTA ACTV Flow</string>
+    <string name="btn_run_traxsmart_manual_actv">Run Simulate → Manual ACTV → 7/7</string>
     <string name="btn_run_monitor_only">Monitor Portal Checks → 7/7</string>
+    <string name="label_manual_actv_cmd">Manual ACTV Command (Traxsmart)</string>
+    <string name="manual_actv_placeholder">ACTV,______,9002481874</string>
+    <string name="btn_copy_actv">Copy</string>
     <string name="btn_check_status">Check Status</string>
     <string name="btn_fill_final_activation">7/7 → OTP</string>
     <string name="btn_act_push_five_packets">Push Missing (Red) Packets → Refresh</string>
@@ -142,8 +149,8 @@
     <string name="btn_download_receipt">1. Print &amp; Rename</string>
     <string name="btn_upload_letter">2. Upload Letter</string>
 
-    <!-- Persistent Live Status Footer -->
-    <string name="last_status_default">Ready — Login on Vahan (Browser tab), then start your workflow.</string>
+    <!-- Persistent Live Status Footer (hidden when idle; shown only during active status/waiting) -->
+    <string name="last_status_default" />
 
     <!-- Tab 2: Built-In Browser -->
     <string name="browser_status_default">Log in &amp; solve CAPTCHA here. Session stays active all day.</string>

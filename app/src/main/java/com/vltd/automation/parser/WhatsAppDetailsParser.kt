@@ -50,6 +50,12 @@ object WhatsAppDetailsParser {
         pattern = """(?i)\bactivation[ \t]+(?:code|pin|otp)[ \t]*[:=\-]?[ \t]*(?<!\d)(\d{6})(?!\d)"""
     )
 
+    private val ACTV_TARGET_PHONE_REGEX = Regex(
+        pattern = """(?i)\bACTV[ \t]*[,_:\- ]+\d{6}[ \t]*[,_:\-/ ]+(?:\+?91)?(\d{10})(?!\d)"""
+    )
+
+    const val DEFAULT_ACTV_SMS_TARGET = "9002481874"
+
     private val BARE_SINGLE_TOKEN_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9\\-_]{5,29}$")
     private val BARE_IMEI_REGEX = Regex("^[0-9]{15}$")
     private val BARE_ICCID_REGEX = Regex("^89[0-9]{16,20}[A-Fa-f]?$")
@@ -113,6 +119,41 @@ object WhatsAppDetailsParser {
             ?: ACTV_CODE_FALLBACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)
             ?: ACTV_CODE_LABEL_FALLBACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)
             ?: ""
+    }
+
+    /**
+     * Extracts the 10-digit SMS target number after the 6-digit ACTV code if present in Vahan's
+     * Activation SMS text (e.g. "ACTV,491065,9002481874" -> "9002481874").
+     */
+    fun extractActvTargetNumber(text: String): String {
+        val normalized = normalize(text)
+        if (normalized.isEmpty()) return ""
+        return ACTV_TARGET_PHONE_REGEX.find(normalized)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    /**
+     * Builds the manual ACTV command `ACTV,<6-digit-code>,<target-number>` (e.g. `ACTV,491065,9002481874`)
+     * so only the middle 6 digits change automatically for each vehicle.
+     */
+    fun buildManualActvCommand(
+        actvCode: String,
+        rawMessage: String = "",
+        fallbackTarget: String = DEFAULT_ACTV_SMS_TARGET
+    ): String {
+        val codeDigits = normalize(actvCode).filter { it.isDigit() }.takeIf { it.length == 6 }
+            ?: extractActvCode(rawMessage)
+        if (codeDigits.length != 6) return ""
+        val extractedTarget = extractActvTargetNumber(rawMessage)
+        val cleanFallback = normalize(fallbackTarget).filter { it.isDigit() }.let { d ->
+            when {
+                d.length == 12 && d.startsWith("91") -> d.substring(2)
+                d.length == 11 && d.startsWith("0") -> d.substring(1)
+                d.length == 10 -> d
+                else -> DEFAULT_ACTV_SMS_TARGET
+            }
+        }
+        val target = extractedTarget.ifBlank { cleanFallback }
+        return "ACTV,$codeDigits,$target"
     }
 
     /**

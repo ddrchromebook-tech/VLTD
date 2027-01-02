@@ -24,6 +24,16 @@ enum class RegistrationType(val vahanCode: String) {
     NEW_VEHICLE("C")
 }
 
+enum class VahanLoginProfile(val id: String, val displayName: String) {
+    BULL("bull", "Bull"),
+    TRAXSMART("traxsmart", "Traxsmart");
+
+    companion object {
+        fun fromId(raw: String?): VahanLoginProfile =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: BULL
+    }
+}
+
 data class AddVltdInput(
     val vahanSerial: String,
     val regType: RegistrationType,
@@ -56,6 +66,7 @@ data class ActivationStatusResult(
     val serviceProvider: String = "",
     val checks: List<ActivationCheckItem> = emptyList(),
     val actvCode: String = "",
+    val actvCommand: String = "",
     val esimValidity: String = "",
     val hasFinalFormInputs: Boolean = false,
     val vehicleLabel: String = ""

@@ -24,6 +24,7 @@ import android.text.method.ScrollingMovementMethod
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.webkit.CookieManager
@@ -75,6 +76,7 @@ import com.vltd.automation.model.PortalTab
 import com.vltd.automation.model.RegistrationType
 import com.vltd.automation.model.SavedFileEntry
 import com.vltd.automation.model.SelectOption
+import com.vltd.automation.model.VahanLoginProfile
 import com.vltd.automation.network.KeepAliveOutcome
 import com.vltd.automation.network.VahanKeepAliveClient
 import com.vltd.automation.parser.WhatsAppDetailsParser
@@ -149,6 +151,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var lastStandaloneDownloadMs: Long = 0L
     private var lastStandalonePrintMs: Long = 0L
     private var isImeVisible: Boolean = false
+    private var hasActiveStatusMessage: Boolean = false
+    private var alertAutoDismissRunnable: Runnable? = null
 
     private var selectedStateCode: String = VahanConstants.DEFAULT_VAHAN_STATE_CODE
     @Volatile
@@ -332,6 +336,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         storage = LocalMediaStorage(applicationContext)
 
         binding.tvPersistentAlertBody.movementMethod = ScrollingMovementMethod()
+        setupSwipeToDismissAlert()
 
         setupWebViews()
         VahanSessionKeepAliveState.cachedUserAgent =
@@ -480,6 +485,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         VahanSessionKeepAliveState.removeListener(keepAliveStateListener)
         VltdSimulatorState.removeListener(simulatorStateListener)
         VahanSessionKeepAliveState.isAutomationBusy = false
+        cancelAlertAutoDismiss()
         currentJob?.cancel()
         updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
@@ -618,7 +624,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         if (!::binding.isInitialized) return
         val compactBrowser = imeVisible && binding.tabBrowser.visibility == View.VISIBLE
         binding.bottomNav.visibility = if (imeVisible) View.GONE else View.VISIBLE
-        val statusVis = if (compactBrowser) View.GONE else View.VISIBLE
+        val statusVis = if (!compactBrowser && hasActiveStatusMessage) View.VISIBLE else View.GONE
         binding.tvLastStatus.visibility = statusVis
         binding.dividerStatusTop.visibility = statusVis
         binding.dividerStatusBottom.visibility = if (imeVisible) View.GONE else View.VISIBLE
@@ -1467,6 +1473,23 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             )
             return
         }
+        // Vahan's Fitment Certificate is an HTML printable page (printFitmentReceipt.xhtml), NOT a raw PDF file!
+        // Open it directly inside vahanWebView so the user sees the certificate and can tap Print to save A4 PDF.
+        val looksHtmlReceiptPage = isDirectUrl && (
+            resolvedUrl.contains("printFitmentReceipt", ignoreCase = true) ||
+                (resolvedUrl.contains(".xhtml", ignoreCase = true) &&
+                    !resolvedUrl.contains("dynamiccontent", ignoreCase = true) &&
+                    !resolvedUrl.contains("pfdrid", ignoreCase = true))
+            )
+        if (looksHtmlReceiptPage) {
+            vahanWebView.loadUrl(resolvedUrl)
+            onStatus(
+                "Opened Fitment Certificate — tap Print on page to save single-page A4 PDF.",
+                BannerSeverity.INFO,
+                isRunning = false
+            )
+            return
+        }
         val now = System.currentTimeMillis()
         if (resolvedUrl == lastStandaloneDownloadUrl &&
             (now - lastStandaloneDownloadMs) < STANDALONE_DOWNLOAD_DEDUP_MS
@@ -1498,7 +1521,18 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     onReceiptPdfSaved(entry)
                     onStatus("Saved: ${entry.publicLocation}", BannerSeverity.SUCCESS, running)
                 }.onFailure { ex ->
-                    onStatus("Download failed: ${ex.message}", BannerSeverity.ERROR, running)
+                    val isHtmlResp = ex.message?.contains("HTML instead of PDF", ignoreCase = true) == true
+                    if (isHtmlResp && isDirectUrl && UrlValidator.isTrustedVahanUrl(resolvedUrl)) {
+                        // Load HTML response cleanly in Browser tab instead of failing with HTML-instead-of-PDF error
+                        vahanWebView.loadUrl(resolvedUrl)
+                        onStatus(
+                            "Opened page in Browser — tap Print on certificate (or log in if expired).",
+                            BannerSeverity.INFO,
+                            running
+                        )
+                    } else {
+                        onStatus("Download failed: ${ex.message}", BannerSeverity.ERROR, running)
+                    }
                 }
             }
         }
@@ -1737,7 +1771,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         binding.btnDismissAlert.setOnClickListener {
-            binding.persistentAlertBanner.visibility = View.GONE
+            dismissAlertBannerNow()
         }
 
         binding.bottomNav.setOnItemSelectedListener { item ->
@@ -1833,9 +1867,105 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         updateBrowserStatusText(tab, activeWv.url.orEmpty())
     }
 
+    private fun cancelAlertAutoDismiss() {
+        alertAutoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        alertAutoDismissRunnable = null
+    }
+
+    private fun dismissAlertBannerNow() {
+        cancelAlertAutoDismiss()
+        if (!::binding.isInitialized) return
+        binding.persistentAlertBanner.animate().cancel()
+        binding.persistentAlertBanner.translationX = 0f
+        binding.persistentAlertBanner.alpha = 1f
+        binding.persistentAlertBanner.visibility = View.GONE
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSwipeToDismissAlert() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        var downX = 0f
+        var downY = 0f
+        var swiping = false
+        val swipeListener = View.OnTouchListener { _, event ->
+            val card = binding.persistentAlertBanner
+            if (card.visibility != View.VISIBLE) return@OnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    swiping = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!swiping && kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                        swiping = true
+                        cancelAlertAutoDismiss()
+                    }
+                    if (swiping) {
+                        card.translationX = dx
+                        val width = card.width.coerceAtLeast(300).toFloat()
+                        card.alpha = (1f - (kotlin.math.abs(dx) / (width * 0.85f))).coerceIn(0.15f, 1f)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!swiping) return@OnTouchListener false
+                    val dx = event.rawX - downX
+                    val threshold = (card.width * 0.25f).coerceAtLeast(80f * resources.displayMetrics.density)
+                    if (kotlin.math.abs(dx) >= threshold) {
+                        val targetX = if (dx >= 0f) card.width.toFloat() else -card.width.toFloat()
+                        card.animate()
+                            .translationX(targetX)
+                            .alpha(0f)
+                            .setDuration(180L)
+                            .withEndAction { dismissAlertBannerNow() }
+                            .start()
+                    } else {
+                        card.animate()
+                            .translationX(0f)
+                            .alpha(1f)
+                            .setDuration(150L)
+                            .start()
+                        scheduleAlertAutoDismiss()
+                    }
+                    swiping = false
+                    true
+                }
+                else -> false
+            }
+        }
+        binding.persistentAlertBanner.setOnTouchListener(swipeListener)
+        binding.tvPersistentAlertBody.setOnTouchListener(swipeListener)
+    }
+
+    private fun scheduleAlertAutoDismiss() {
+        cancelAlertAutoDismiss()
+        val runnable = Runnable {
+            if (!isFinishing && !isDestroyed && ::binding.isInitialized &&
+                binding.persistentAlertBanner.visibility == View.VISIBLE
+            ) {
+                binding.persistentAlertBanner.animate()
+                    .alpha(0f)
+                    .setDuration(220L)
+                    .withEndAction { dismissAlertBannerNow() }
+                    .start()
+            }
+        }
+        alertAutoDismissRunnable = runnable
+        mainHandler.postDelayed(runnable, ALERT_AUTO_DISMISS_MS)
+    }
+
     private fun showPersistentAlert(title: String, body: String, isError: Boolean = true) {
         val strokeColor = ContextCompat.getColor(this, if (isError) R.color.vltd_error else R.color.vltd_warning)
         val bgColor = ContextCompat.getColor(this, if (isError) R.color.vltd_error_bg else R.color.vltd_warning_bg)
+        binding.persistentAlertBanner.animate().cancel()
+        binding.persistentAlertBanner.translationX = 0f
+        binding.persistentAlertBanner.alpha = 1f
         binding.persistentAlertBanner.setCardBackgroundColor(bgColor)
         binding.persistentAlertBanner.strokeColor = strokeColor
         binding.tvPersistentAlertTitle.setTextColor(strokeColor)
@@ -1844,6 +1974,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.tvPersistentAlertBody.text = body
         binding.tvPersistentAlertBody.scrollTo(0, 0)
         binding.persistentAlertBanner.visibility = View.VISIBLE
+        scheduleAlertAutoDismiss()
     }
 
     // ==================== PORTAL SESSION CARD ====================
@@ -1851,6 +1982,29 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private fun setupSessionCard() {
         // Always open Vahan when user taps Open Browser
         binding.btnOpenLoginBrowser.setOnClickListener { openBrowserPortal(PortalTab.VAHAN) }
+
+        binding.btnClearAllTabs.setOnClickListener {
+            clearAddVltdAndActivationFields()
+        }
+
+        // Sync Bull / Traxsmart Vahan login profile toggle inside Portal Sessions
+        withProgrammaticUpdate {
+            val activeId = if (prefs.activeVahanProfile == VahanLoginProfile.TRAXSMART) {
+                R.id.btnProfileTraxsmart
+            } else {
+                R.id.btnProfileBull
+            }
+            binding.toggleVahanProfile.check(activeId)
+        }
+        binding.toggleVahanProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || isProgrammaticUpdate) return@addOnButtonCheckedListener
+            val profile = if (checkedId == R.id.btnProfileTraxsmart) {
+                VahanLoginProfile.TRAXSMART
+            } else {
+                VahanLoginProfile.BULL
+            }
+            applyActiveVahanProfile(profile, showToast = true)
+        }
 
         binding.btnVerifySession.setOnClickListener {
             val url = vahanWebView.url.orEmpty()
@@ -2454,6 +2608,26 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             updateSimulatorFilterSummary()
         })
 
+        binding.etActvCode.addTextChangedListener(simpleAfterTextChanged { _ ->
+            if (isProgrammaticUpdate) return@simpleAfterTextChanged
+            refreshManualActvCommandUi()
+        })
+
+        binding.btnCopyActvCommand.setOnClickListener {
+            val code6 = binding.etActvCode.text?.toString().orEmpty().trim()
+            val cmd = WhatsAppDetailsParser.buildManualActvCommand(
+                actvCode = code6,
+                fallbackTarget = prefs.manualActvTargetNumber
+            )
+            if (cmd.isBlank()) {
+                Toast.makeText(this, "6-digit ACTV code not detected yet — tap Check Status first.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            copyTextToClipboard("VLTD ACTV Command", cmd)
+            Toast.makeText(this, "Copied: $cmd", Toast.LENGTH_SHORT).show()
+        }
+        refreshManualActvCommandUi()
+
         binding.btnCheckStatus.setOnClickListener {
             val veh = binding.etActVehicleNo.text?.toString().orEmpty().trim().uppercase(Locale.US)
             if (veh.isBlank()) {
@@ -2476,7 +2650,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             val custMobile = binding.etCustomerMobile.text?.toString().orEmpty().trim()
             val autoPoll = binding.switchAutoMonitor.isChecked
             val autoSim = binding.switchAutoSimulate.isChecked
-            val enableOta = binding.switchEnableGpsBullOta.isChecked
+            val activeProfile = prefs.activeVahanProfile
+            val enableOta = activeProfile == VahanLoginProfile.BULL && binding.switchEnableGpsBullOta.isChecked
             persistSimulatorInputsFromUi()
             saveDraftInputs()
             val endpoint = readSimulatorEndpointFromUi()
@@ -2491,6 +2666,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     autoPollForSevenGreen = autoPoll,
                     autoSimulatePackets = autoSim,
                     enableGpsBullOta = enableOta,
+                    activeProfile = activeProfile,
                     simulatorEndpoint = endpoint,
                     simulatorLat = lat,
                     simulatorLon = lon
@@ -2531,15 +2707,108 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun updateActivationRunButtonLabel() {
+        val isTraxsmart = prefs.activeVahanProfile == VahanLoginProfile.TRAXSMART
+        binding.switchEnableGpsBullOta.isEnabled = !isTraxsmart
+        binding.switchEnableGpsBullOta.alpha = if (isTraxsmart) 0.45f else 1f
         val autoSim = binding.switchAutoSimulate.isChecked
-        val enableOta = binding.switchEnableGpsBullOta.isChecked
+        val enableOta = !isTraxsmart && binding.switchEnableGpsBullOta.isChecked
         val resId = when {
+            isTraxsmart -> R.string.btn_run_traxsmart_manual_actv
             enableOta && autoSim -> R.string.btn_run_esim_ota_with_gpsbull
             enableOta -> R.string.btn_run_esim_ota_only
             autoSim -> R.string.btn_run_esim_ota
             else -> R.string.btn_run_monitor_only
         }
         binding.btnRunEsimOta.setText(resId)
+        refreshManualActvCommandUi()
+    }
+
+    private fun copyTextToClipboard(label: String, text: String) {
+        runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        }
+    }
+
+    private fun refreshManualActvCommandUi(detectedCommand: String = "") {
+        if (!::binding.isInitialized) return
+        val isTraxsmart = prefs.activeVahanProfile == VahanLoginProfile.TRAXSMART
+        val code6 = binding.etActvCode.text?.toString().orEmpty().trim()
+        val cmd = detectedCommand.trim().ifBlank {
+            WhatsAppDetailsParser.buildManualActvCommand(
+                actvCode = code6,
+                fallbackTarget = prefs.manualActvTargetNumber
+            )
+        }
+        val shouldShow = isTraxsmart || cmd.isNotBlank()
+        binding.layoutManualActvCommand.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        binding.tvManualActvCommand.text = cmd.ifBlank {
+            "ACTV,______,${prefs.manualActvTargetNumber}"
+        }
+        binding.btnCopyActvCommand.isEnabled = cmd.isNotBlank()
+        binding.btnCopyActvCommand.alpha = if (cmd.isNotBlank()) 1f else 0.45f
+    }
+
+    private fun applyActiveVahanProfile(profile: VahanLoginProfile, showToast: Boolean) {
+        prefs.activeVahanProfile = profile
+        withProgrammaticUpdate {
+            binding.toggleVahanProfile.check(
+                if (profile == VahanLoginProfile.TRAXSMART) R.id.btnProfileTraxsmart else R.id.btnProfileBull
+            )
+            binding.toggleSettingsVahanProfile.check(
+                if (profile == VahanLoginProfile.TRAXSMART) R.id.btnSettingsProfileTraxsmart else R.id.btnSettingsProfileBull
+            )
+            binding.etVahanUser.setText(prefs.getVahanUsername(profile))
+            binding.etVahanPass.setText("")
+        }
+        updateVahanLoginStatus()
+        updateActivationRunButtonLabel()
+        if (UrlValidator.isTrustedVahanLoginUrl(vahanWebView.url) && prefs.hasVahanLogin(profile)) {
+            autoFillVahanLoginOnPage(showToast = false, forceRefill = true)
+        }
+        if (showToast) {
+            val modeHint = if (profile == VahanLoginProfile.TRAXSMART) {
+                "Switched to Traxsmart (Manual ACTV mode)"
+            } else {
+                "Switched to Bull (Auto GPSBull OTA available)"
+            }
+            Toast.makeText(this, modeHint, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun clearAddVltdAndActivationFields() {
+        simCoordsManuallyPinned = false
+        lastKnownVahanSerial = ""
+        selectedRtoCode = ""
+        selectedRtoLabel = ""
+        VltdSimulatorState.clearActivationChecks()
+        withProgrammaticUpdate {
+            binding.etRawDetails.setText("")
+            binding.etVahanSerial.setText("")
+            binding.etOldRegNo.setText("")
+            binding.etChassisNo.setText("")
+            binding.etEngineLast5.setText("")
+            binding.actvRto.setText("", false)
+            binding.etActVehicleNo.setText("")
+            binding.etActImei.setText("")
+            binding.etActvCode.setText("")
+            binding.etCustomerName.setText("")
+            binding.etCustomerMobile.setText("")
+            binding.etSimVehicleReg.setText("")
+            binding.etSimImei.setText("")
+        }
+        resetActivationStatusChips()
+        refreshManualActvCommandUi()
+        updateParsedPreview()
+        updateSimulatorFilterSummary()
+        saveDraftInputs()
+        if (currentJob?.isActive != true) {
+            hasActiveStatusMessage = false
+            binding.tvLastStatus.text = ""
+            binding.tvLastStatus.visibility = View.GONE
+            binding.dividerStatusTop.visibility = View.GONE
+        }
+        Toast.makeText(this, "Cleared Add VLTD & Activation fields", Toast.LENGTH_SHORT).show()
     }
 
     // ==================== SECTION 2.5: VLTD PACKET SIMULATOR ====================
@@ -3055,7 +3324,12 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
                     if (res.success) okCount++ else if (firstErr.isEmpty()) firstErr = res.errorMessage
                     runUiIfAlive {
+                        hasActiveStatusMessage = true
                         binding.tvLastStatus.text = "Simulator: RED ${res.packetType.label} ($idx/$total) -> :${res.port}"
+                        if (!(isImeVisible && binding.tabBrowser.visibility == View.VISIBLE)) {
+                            binding.tvLastStatus.visibility = View.VISIBLE
+                            binding.dividerStatusTop.visibility = View.VISIBLE
+                        }
                     }
                 }
                 runUiIfAlive {
@@ -3375,22 +3649,28 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun autoFillVahanLoginOnPage(showToast: Boolean, forceRefill: Boolean = false) {
-        if (!prefs.hasVahanLogin()) return
+        val profile = prefs.activeVahanProfile
+        if (!prefs.hasVahanLogin(profile)) return
         val curUrl = vahanWebView.url.orEmpty()
         if (!UrlValidator.isTrustedVahanLoginUrl(curUrl)) {
             return
         }
         vahanWebView.evaluateJavascript(
-            AutomationScripts.vahanAutoFillLoginJs(prefs.vahanUsername, prefs.vahanPassword, forceRefill = forceRefill)
+            AutomationScripts.vahanAutoFillLoginJs(
+                prefs.getVahanUsername(profile),
+                prefs.getVahanPassword(profile),
+                forceRefill = forceRefill
+            )
         ) { raw ->
             val res = AutomationEngine.unquoteEvalResult(raw)
             runUiIfAlive {
                 if (res == "FILLED" || res == "ALREADY_FILLED") {
-                    binding.tvBrowserStatus.text = "Vahan: ID & Password filled — enter CAPTCHA & tap Login."
+                    binding.tvBrowserStatus.text =
+                        "Vahan (${profile.displayName}): ID & Password filled — enter CAPTCHA & tap Login."
                     if (showToast) {
                         Toast.makeText(
                             this,
-                            "User ID & Password auto-filled! Enter CAPTCHA & tap Login.",
+                            "${profile.displayName} ID & Password auto-filled! Enter CAPTCHA & tap Login.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -3411,7 +3691,21 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             )
             return
         }
-        dlgBinding.etDialogVahanUser.setText(prefs.vahanUsername)
+        var dialogProfile = prefs.activeVahanProfile
+        dlgBinding.toggleDialogVahanProfile.check(
+            if (dialogProfile == VahanLoginProfile.TRAXSMART) R.id.btnDialogProfileTraxsmart else R.id.btnDialogProfileBull
+        )
+        dlgBinding.etDialogVahanUser.setText(prefs.getVahanUsername(dialogProfile))
+        dlgBinding.toggleDialogVahanProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            dialogProfile = if (checkedId == R.id.btnDialogProfileTraxsmart) {
+                VahanLoginProfile.TRAXSMART
+            } else {
+                VahanLoginProfile.BULL
+            }
+            dlgBinding.etDialogVahanUser.setText(prefs.getVahanUsername(dialogProfile))
+            dlgBinding.etDialogVahanPass.setText("")
+        }
         val dlg = MaterialAlertDialogBuilder(this)
             .setView(dlgBinding.root)
             .setPositiveButton("Save & Auto-Fill", null)
@@ -3421,15 +3715,13 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             val user = dlgBinding.etDialogVahanUser.text?.toString().orEmpty().trim()
             val pass = dlgBinding.etDialogVahanPass.text?.toString().orEmpty()
-            if (user.isBlank() || pass.isBlank()) {
+            if (user.isBlank() || (pass.isBlank() && prefs.getVahanPassword(dialogProfile).isBlank())) {
                 Toast.makeText(this, "Enter both Vahan User ID and Password", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val persisted = prefs.saveVahanLogin(user, pass)
-            binding.etVahanUser.setText(user)
-            binding.etVahanPass.setText("")
-            updateVahanLoginStatus()
-            logActivity("Saved Vahan portal login (encrypted).")
+            val persisted = prefs.saveVahanLogin(user, pass.takeIf { it.isNotBlank() }, dialogProfile)
+            applyActiveVahanProfile(dialogProfile, showToast = false)
+            logActivity("Saved Vahan (${dialogProfile.displayName}) portal login (encrypted).")
             if (!persisted) {
                 Toast.makeText(
                     this,
@@ -3472,33 +3764,53 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             openExternalUrl(AppUpdateChecker.RELEASES_HTML_URL)
         }
 
-        binding.etVahanUser.setText(prefs.vahanUsername)
-        binding.etVahanPass.setText("")
+        withProgrammaticUpdate {
+            binding.toggleSettingsVahanProfile.check(
+                if (prefs.activeVahanProfile == VahanLoginProfile.TRAXSMART) {
+                    R.id.btnSettingsProfileTraxsmart
+                } else {
+                    R.id.btnSettingsProfileBull
+                }
+            )
+            binding.etVahanUser.setText(prefs.vahanUsername)
+            binding.etVahanPass.setText("")
+        }
         updateVahanLoginStatus()
 
+        binding.toggleSettingsVahanProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || isProgrammaticUpdate) return@addOnButtonCheckedListener
+            val profile = if (checkedId == R.id.btnSettingsProfileTraxsmart) {
+                VahanLoginProfile.TRAXSMART
+            } else {
+                VahanLoginProfile.BULL
+            }
+            applyActiveVahanProfile(profile, showToast = false)
+        }
+
         binding.btnSaveVahanLogin.setOnClickListener {
+            val profile = prefs.activeVahanProfile
             val user = binding.etVahanUser.text?.toString().orEmpty().trim()
             val enteredPass = binding.etVahanPass.text?.toString().orEmpty()
             if (user.isBlank()) {
-                Toast.makeText(this, "Enter Vahan User ID first", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Enter ${profile.displayName} Vahan User ID first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (enteredPass.isBlank() && prefs.vahanPassword.isBlank()) {
-                Toast.makeText(this, "Enter Vahan Password first", Toast.LENGTH_SHORT).show()
+            if (enteredPass.isBlank() && prefs.getVahanPassword(profile).isBlank()) {
+                Toast.makeText(this, "Enter ${profile.displayName} Vahan Password first", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val persisted = prefs.saveVahanLogin(user, enteredPass.takeIf { it.isNotBlank() })
+            val persisted = prefs.saveVahanLogin(user, enteredPass.takeIf { it.isNotBlank() }, profile)
             if (enteredPass.isNotBlank()) {
                 binding.etVahanPass.setText("")
             }
             updateVahanLoginStatus()
-            logActivity("Saved Vahan portal login (encrypted).")
+            logActivity("Saved Vahan (${profile.displayName}) portal login (encrypted).")
             Toast.makeText(
                 this,
                 if (persisted) {
-                    "Vahan login saved securely (auto-fills on Login page)"
+                    "${profile.displayName} Vahan login saved securely"
                 } else {
-                    "Keystore error — Vahan login kept in memory for this session only."
+                    "Keystore error — login kept in memory for this session only."
                 },
                 if (persisted) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
             ).show()
@@ -3508,12 +3820,13 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
 
         binding.btnClearVahanLogin.setOnClickListener {
-            prefs.clearVahanLogin()
+            val profile = prefs.activeVahanProfile
+            prefs.clearVahanLogin(profile)
             binding.etVahanUser.setText("")
             binding.etVahanPass.setText("")
             updateVahanLoginStatus()
-            logActivity("Cleared stored Vahan login.")
-            Toast.makeText(this, "Vahan login cleared", Toast.LENGTH_SHORT).show()
+            logActivity("Cleared stored Vahan (${profile.displayName}) login.")
+            Toast.makeText(this, "${profile.displayName} Vahan login cleared", Toast.LENGTH_SHORT).show()
         }
 
         binding.etGpsBullUser.setText(prefs.gpsBullUsername)
@@ -3700,22 +4013,26 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     }
 
     private fun updateVahanLoginStatus() {
-        val saved = prefs.hasVahanLogin()
-        findTextInputLayout(binding.etVahanPass)?.hint = if (prefs.vahanPassword.isNotBlank()) {
-            "Password saved (enter new value to replace)"
+        val active = prefs.activeVahanProfile
+        val other = if (active == VahanLoginProfile.BULL) VahanLoginProfile.TRAXSMART else VahanLoginProfile.BULL
+        val saved = prefs.hasVahanLogin(active)
+        val otherSaved = prefs.hasVahanLogin(other)
+        findTextInputLayout(binding.etVahanPass)?.hint = if (prefs.getVahanPassword(active).isNotBlank()) {
+            "${active.displayName} password saved (enter new value to replace)"
         } else {
             getString(R.string.hint_vahan_pass)
         }
-        binding.btnClearVahanLogin.isEnabled = saved || prefs.vahanUsername.isNotBlank()
+        binding.btnClearVahanLogin.isEnabled = saved || prefs.getVahanUsername(active).isNotBlank()
         binding.btnClearVahanLogin.alpha = if (binding.btnClearVahanLogin.isEnabled) 1f else 0.45f
+        val otherSummary = if (otherSaved) " • ${other.displayName}: saved ✓" else " • ${other.displayName}: not set"
         binding.tvVahanLoginStatus.text = if (saved) {
             if (prefs.isSecureStorageAvailable) {
-                "Saved for user: ${prefs.vahanUsername} (encrypted on device • auto-fills on Login page)"
+                "${active.displayName}: ${prefs.getVahanUsername(active)} (encrypted ✓)$otherSummary"
             } else {
-                "Saved for user: ${prefs.vahanUsername} (session memory only)"
+                "${active.displayName}: ${prefs.getVahanUsername(active)} (session only)$otherSummary"
             }
         } else {
-            "Not saved yet — save once so ID & Password auto-fill every time."
+            "${active.displayName}: not saved yet$otherSummary"
         }
         binding.tvVahanLoginStatus.setTextColor(
             ContextCompat.getColor(this, if (saved) R.color.vltd_success else R.color.vltd_muted)
@@ -3778,6 +4095,8 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
         simCoordsManuallyPinned = false
         VltdSimulatorState.clearActivationChecks()
+        resetActivationStatusChips()
+        refreshManualActvCommandUi()
         updateSimulatorFilterSummary()
         updateParsedPreview()
         logActivity("Cleared all saved form drafts.")
@@ -3826,7 +4145,12 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         if (manual && binding.tabSettings.visibility != View.VISIBLE) {
             Toast.makeText(this, "Checking GitHub for updates...", Toast.LENGTH_SHORT).show()
+            hasActiveStatusMessage = true
             binding.tvLastStatus.text = "Checking GitHub for app updates..."
+            if (!(isImeVisible && binding.tabBrowser.visibility == View.VISIBLE)) {
+                binding.tvLastStatus.visibility = View.VISIBLE
+                binding.dividerStatusTop.visibility = View.VISIBLE
+            }
         }
 
         updateCheckJob = lifecycleScope.launch {
@@ -4714,12 +5038,34 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
+    override fun onManualActvCommandReady(command: String, code6: String) {
+        runUiIfAlive {
+            val extractedTarget = WhatsAppDetailsParser.extractActvTargetNumber(command)
+            if (extractedTarget.length == 10) {
+                prefs.manualActvTargetNumber = extractedTarget
+            }
+            if (code6.length == 6) {
+                withProgrammaticUpdate { binding.etActvCode.setText(code6) }
+            }
+            refreshManualActvCommandUi(detectedCommand = command)
+            copyTextToClipboard("VLTD ACTV Command", command)
+            Toast.makeText(this, "Manual ACTV copied: $command", Toast.LENGTH_LONG).show()
+            logActivity("Manual ACTV command ready (Traxsmart): ACTV,****${code6.takeLast(2)}")
+        }
+    }
+
     override fun onRequestScreenshotWindow(): Window? =
         if (!isFinishing && !isDestroyed) window else null
 
     override fun onStatus(message: String, severity: BannerSeverity, isRunning: Boolean) {
         runUiIfAlive {
-            binding.tvLastStatus.text = message
+            val trimmed = message.trim()
+            hasActiveStatusMessage = trimmed.isNotEmpty()
+            binding.tvLastStatus.text = trimmed
+            val compactBrowser = isImeVisible && binding.tabBrowser.visibility == View.VISIBLE
+            val statusVis = if (hasActiveStatusMessage && !compactBrowser) View.VISIBLE else View.GONE
+            binding.tvLastStatus.visibility = statusVis
+            binding.dividerStatusTop.visibility = statusVis
             setRunningButtonsVisible(isRunning)
             val colorRes = when (severity) {
                 BannerSeverity.SUCCESS -> R.color.vltd_success
@@ -4798,6 +5144,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             if (result.actvCode.isNotBlank()) parts.add("ACTV: ${result.actvCode}")
             if (result.imei.isNotBlank()) parts.add("IMEI: ${result.imei}")
             binding.tvActivationDetail.text = parts.joinToString("  |  ")
+            val extractedTarget = WhatsAppDetailsParser.extractActvTargetNumber(result.actvCommand)
+            if (extractedTarget.length == 10) {
+                prefs.manualActvTargetNumber = extractedTarget
+            }
+            refreshManualActvCommandUi(detectedCommand = result.actvCommand)
             saveDraftInputs()
         }
     }
@@ -5123,6 +5474,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         private const val MAX_MAIN_FRAME_RETRIES = 3
         private const val AJAX_ERROR_DEBOUNCE_MS = 1_200L
         private const val SESSION_EXPIRE_REDIRECT_COOLDOWN_MS = 4_000L
+        private const val ALERT_AUTO_DISMISS_MS = 3_000L
         private const val MAX_RECEIPT_BYTES = 15 * 1024 * 1024
         private const val MAX_RECEIPT_BASE64_CHARS = 21 * 1024 * 1024
     }

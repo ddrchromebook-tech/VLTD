@@ -197,4 +197,33 @@ class WhatsAppDetailsParserTest {
         assertEquals("123", WhatsAppDetailsParser.extractEngineLast5("123"))
         assertEquals("", WhatsAppDetailsParser.extractEngineLast5("  ---  "))
     }
+
+    @Test
+    fun buildsManualActvCommandUpdatingOnlyMiddleSixDigits() {
+        assertEquals(
+            "9002481874",
+            WhatsAppDetailsParser.extractActvTargetNumber("Kindly send ACTV,491065,9002481874 to SIM")
+        )
+        assertEquals(
+            "9002481874",
+            WhatsAppDetailsParser.extractActvTargetNumber("ACTV,548422_9002481874")
+        )
+        assertEquals(
+            "ACTV,491065,9002481874",
+            WhatsAppDetailsParser.buildManualActvCommand("491065")
+        )
+        assertEquals(
+            "ACTV,623003,9002481874",
+            WhatsAppDetailsParser.buildManualActvCommand("623003", fallbackTarget = "+91 9002481874")
+        )
+        assertEquals(
+            "ACTV,623003,9876543210",
+            WhatsAppDetailsParser.buildManualActvCommand(
+                actvCode = "623003",
+                rawMessage = "Send ACTV,623003,9876543210 now",
+                fallbackTarget = "9002481874"
+            )
+        )
+        assertEquals("", WhatsAppDetailsParser.buildManualActvCommand("12345"))
+    }
 }

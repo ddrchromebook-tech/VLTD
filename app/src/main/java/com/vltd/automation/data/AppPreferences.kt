@@ -8,6 +8,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.vltd.automation.model.RegistrationType
+import com.vltd.automation.model.VahanLoginProfile
+import com.vltd.automation.parser.WhatsAppDetailsParser
 import com.vltd.automation.security.UrlValidator
 import com.vltd.automation.simulator.VltdPacketBuilder
 import com.vltd.automation.simulator.VltdTcpEndpoint
@@ -46,35 +48,79 @@ class AppPreferences(context: Context) {
         }
     }
 
-    // Encrypted Vahan Portal credentials (persist permanently across restarts & APK updates)
-    var vahanUsername: String
-        get() = readEncryptedSecret(KEY_VAHAN_USER).trim()
+    // Active Vahan Maker login profile: BULL (existing default) or TRAXSMART (manual ACTV command)
+    var activeVahanProfile: VahanLoginProfile
+        get() = VahanLoginProfile.fromId(prefs.getString(KEY_ACTIVE_VAHAN_PROFILE, VahanLoginProfile.BULL.id))
+        set(value) = prefs.edit().putString(KEY_ACTIVE_VAHAN_PROFILE, value.id).apply()
+
+    // Trailing 10-digit SMS number used in manual ACTV command template `ACTV,<6-digits>,<number>`
+    var manualActvTargetNumber: String
+        get() {
+            val saved = prefs.getString(KEY_MANUAL_ACTV_TARGET, WhatsAppDetailsParser.DEFAULT_ACTV_SMS_TARGET).orEmpty()
+                .filter { it.isDigit() }
+            return if (saved.length == 10) saved else WhatsAppDetailsParser.DEFAULT_ACTV_SMS_TARGET
+        }
         set(value) {
-            saveEncryptedSecret(KEY_VAHAN_USER, value.trim())
+            val digits = value.filter { it.isDigit() }.let { d ->
+                when {
+                    d.length == 12 && d.startsWith("91") -> d.substring(2)
+                    d.length == 11 && d.startsWith("0") -> d.substring(1)
+                    d.length == 10 -> d
+                    else -> WhatsAppDetailsParser.DEFAULT_ACTV_SMS_TARGET
+                }
+            }
+            prefs.edit().putString(KEY_MANUAL_ACTV_TARGET, digits).apply()
+        }
+
+    private fun vahanUserKey(profile: VahanLoginProfile): String = when (profile) {
+        VahanLoginProfile.BULL -> KEY_VAHAN_USER
+        VahanLoginProfile.TRAXSMART -> KEY_VAHAN_TRAXSMART_USER
+    }
+
+    private fun vahanPassKey(profile: VahanLoginProfile): String = when (profile) {
+        VahanLoginProfile.BULL -> KEY_VAHAN_PASS
+        VahanLoginProfile.TRAXSMART -> KEY_VAHAN_TRAXSMART_PASS
+    }
+
+    // Encrypted Vahan Portal credentials per profile (Bull preserves legacy keys; Traxsmart uses dedicated keys)
+    fun getVahanUsername(profile: VahanLoginProfile = activeVahanProfile): String =
+        readEncryptedSecret(vahanUserKey(profile)).trim()
+
+    fun getVahanPassword(profile: VahanLoginProfile = activeVahanProfile): String =
+        readEncryptedSecret(vahanPassKey(profile))
+
+    var vahanUsername: String
+        get() = getVahanUsername(activeVahanProfile)
+        set(value) {
+            saveEncryptedSecret(vahanUserKey(activeVahanProfile), value.trim())
         }
 
     var vahanPassword: String
-        get() = readEncryptedSecret(KEY_VAHAN_PASS)
+        get() = getVahanPassword(activeVahanProfile)
         set(value) {
-            saveEncryptedSecret(KEY_VAHAN_PASS, value)
+            saveEncryptedSecret(vahanPassKey(activeVahanProfile), value)
         }
 
-    fun saveVahanLogin(username: String, password: String?): Boolean = synchronized(vaultLock) {
-        val userOk = saveEncryptedSecret(KEY_VAHAN_USER, username.trim())
+    fun saveVahanLogin(
+        username: String,
+        password: String?,
+        profile: VahanLoginProfile = activeVahanProfile
+    ): Boolean = synchronized(vaultLock) {
+        val userOk = saveEncryptedSecret(vahanUserKey(profile), username.trim())
         val passOk = if (!password.isNullOrEmpty()) {
-            saveEncryptedSecret(KEY_VAHAN_PASS, password)
+            saveEncryptedSecret(vahanPassKey(profile), password)
         } else {
             true
         }
         userOk && passOk
     }
 
-    fun hasVahanLogin(): Boolean =
-        vahanUsername.isNotBlank() && vahanPassword.isNotBlank()
+    fun hasVahanLogin(profile: VahanLoginProfile = activeVahanProfile): Boolean =
+        getVahanUsername(profile).isNotBlank() && getVahanPassword(profile).isNotBlank()
 
-    fun clearVahanLogin() {
-        saveEncryptedSecret(KEY_VAHAN_USER, "")
-        saveEncryptedSecret(KEY_VAHAN_PASS, "")
+    fun clearVahanLogin(profile: VahanLoginProfile = activeVahanProfile) {
+        saveEncryptedSecret(vahanUserKey(profile), "")
+        saveEncryptedSecret(vahanPassKey(profile), "")
     }
 
     // Encrypted GPSBull OTA credentials (persist permanently across restarts & APK updates)
@@ -552,6 +598,10 @@ class AppPreferences(context: Context) {
 
         private const val KEY_VAHAN_USER = "vahan_user"
         private const val KEY_VAHAN_PASS = "vahan_pass"
+        private const val KEY_VAHAN_TRAXSMART_USER = "vahan_traxsmart_user"
+        private const val KEY_VAHAN_TRAXSMART_PASS = "vahan_traxsmart_pass"
+        private const val KEY_ACTIVE_VAHAN_PROFILE = "active_vahan_profile"
+        private const val KEY_MANUAL_ACTV_TARGET = "manual_actv_target"
         private const val KEY_GPSBULL_USER = "gpsbull_user"
         private const val KEY_GPSBULL_PASS = "gpsbull_pass"
         private const val KEY_GITHUB_TOKEN = "github_update_token"

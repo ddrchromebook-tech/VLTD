@@ -109,12 +109,15 @@ object PdfSizeOptimizer {
                 val ownsWorking = working !== grayscale
 
                 try {
-                    for (quality in JPEG_QUALITIES) {
+                    // Binary search over JPEG_QUALITIES (descending quality) to find the highest
+                    // crispness <= targetBytes in at most 4 encodes instead of 8 linear tries.
+                    var bestAtScale: ByteArray? = null
+                    val bestIdx = findBestQualityIndex(JPEG_QUALITIES.size) { idx ->
                         val jpeg = ByteArrayOutputStream().use { baos ->
-                            val ok = working.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                            val ok = working.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITIES[idx], baos)
                             if (!ok) return@use null
                             baos.toByteArray()
-                        } ?: continue
+                        } ?: return@findBestQualityIndex false
 
                         val pdf = wrapJpegInSinglePageA4Pdf(
                             jpegBytes = jpeg,
@@ -123,12 +126,17 @@ object PdfSizeOptimizer {
                             pageWidthPt = A4_WIDTH_PT,
                             pageHeightPt = A4_HEIGHT_PT
                         )
-                        if (smallestCandidate == null || pdf.size < smallestCandidate.size) {
+                        if (smallestCandidate == null || pdf.size < smallestCandidate!!.size) {
                             smallestCandidate = pdf
                         }
-                        if (pdf.size <= targetBytes) {
-                            return pdf
+                        val fits = pdf.size <= targetBytes
+                        if (fits) {
+                            bestAtScale = pdf
                         }
+                        fits
+                    }
+                    if (bestIdx >= 0 && bestAtScale != null) {
+                        return bestAtScale
                     }
                 } finally {
                     if (ownsWorking && !working.isRecycled) working.recycle()
@@ -138,6 +146,33 @@ object PdfSizeOptimizer {
         } finally {
             if (ownsGray && !grayscale.isRecycled) grayscale.recycle()
         }
+    }
+
+    /**
+     * Binary-searches a descending-quality schedule (index 0 = highest quality/largest,
+     * count-1 = lowest quality/smallest) for the lowest index (highest quality) where [fitsLimit]
+     * returns true. Probes the smallest quality first so hopeless scales abort in 1 probe.
+     */
+    internal inline fun findBestQualityIndex(count: Int, fitsLimit: (Int) -> Boolean): Int {
+        if (count <= 0) return -1
+        if (!fitsLimit(count - 1)) return -1
+        var lo = 0
+        var hi = count - 1
+        var best = count - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (mid == count - 1) {
+                // Already probed count - 1 above and confirmed it fits
+                best = minOf(best, mid)
+                hi = mid - 1
+            } else if (fitsLimit(mid)) {
+                best = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        return best
     }
 
     private fun toCrispGrayscaleBitmap(source: Bitmap): Bitmap? {

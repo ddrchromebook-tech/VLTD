@@ -101,7 +101,7 @@
     <string name="section_sim_device">Device &amp; TCP Server Config</string>
     <string name="hint_sim_imei">Device IMEI (15 digits)*</string>
     <string name="hint_sim_vreg">Vehicle Reg No (e.g., GJ16AB1234)</string>
-    <string name="hint_sim_host">TCP Server Host (default: localhost)</string>
+    <string name="hint_sim_host">TCP Server Host (e.g. commonlayer.parivahan.gov.in)</string>
     <string name="hint_sim_primary_port">Primary Port</string>
     <string name="hint_sim_emergency_port">Emergency Port</string>
     <string name="hint_sim_interval">Interval (sec)</string>
@@ -179,7 +179,7 @@
 
     <string name="section_workflow_settings">Workflow &amp; Session Settings</string>
     <string name="hint_ota_state">GPSBull OTA State (exact spelling: Gujrat)</string>
-    <string name="hint_poll_seconds">Status Poll Interval (seconds, default 5)</string>
+    <string name="hint_poll_seconds">Status Poll Interval (seconds, default 3)</string>
     <string name="switch_keep_alive">All-Day Vahan Keep-Alive (every 2.5 min, background)</string>
     <string name="keep_alive_status_default">All-Day Keep-Alive: Waiting for Vahan login…</string>
     <string name="btn_battery_unrestricted">Allow All-Day Background (Battery)</string>

@@ -625,4 +625,77 @@ class VltdSimulatorTest {
             VltdSimulatorService.NOTIFICATION_ID != 4101 && VltdSimulatorService.NOTIFICATION_ID != 4102
         )
     }
+
+    @Test
+    fun dualPortParallelBatchPreservesIntraPortOrderRespectsShouldSendAndCachesDns() = runBlocking {
+        VltdTcpClient.clearDnsCache()
+        val cached1 = VltdTcpClient.resolveAddressesCached("127.0.0.1")
+        val cached2 = VltdTcpClient.resolveAddressesCached("127.0.0.1")
+        assertTrue(cached1.isNotEmpty())
+        assertEquals(cached1, cached2)
+
+        val primaryServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val emergencyServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val primaryReceived = Collections.synchronizedList(mutableListOf<String>())
+        val emergencyReceived = Collections.synchronizedList(mutableListOf<String>())
+        // Skip HEL via shouldSend -> expect 2 primary (LGN, PVT) + 2 emergency (EMR, SEM) = 4 packets
+        val latch = CountDownLatch(4)
+
+        fun startReceiver(server: ServerSocket, expected: Int, sink: MutableList<String>): Thread =
+            Thread {
+                repeat(expected) {
+                    runCatching {
+                        server.accept().use { sock ->
+                            sink.add(sock.getInputStream().readBytes().toString(Charsets.UTF_8))
+                            latch.countDown()
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+        val t1 = startReceiver(primaryServer, 2, primaryReceived)
+        val t2 = startReceiver(emergencyServer, 2, emergencyReceived)
+
+        try {
+            val endpoint = VltdTcpEndpoint(
+                host = "127.0.0.1",
+                primaryPort = primaryServer.localPort,
+                emergencyPort = emergencyServer.localPort,
+                connectTimeoutMs = 3_000,
+                soTimeoutMs = 3_000
+            )
+            val cfg = VltdPacketConfig(imei = "869833088601301", vehicleReg = "GJ16AB1234")
+            val stepCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+            val results = VltdTcpClient.sendSequence(
+                endpoint = endpoint,
+                baseConfig = cfg,
+                types = VltdPacketType.FULL_SEQUENCE,
+                stepDelayMs = 50L,
+                shouldSend = { it != VltdPacketType.HEL },
+                onStep = { _, _, _ -> stepCount.incrementAndGet() }
+            )
+
+            assertEquals(4, results.size)
+            assertEquals(4, stepCount.get())
+            assertTrue(results.all { it.success })
+            assertTrue("Expected all 4 non-skipped packets received", latch.await(5, TimeUnit.SECONDS))
+
+            assertEquals(2, primaryReceived.size)
+            assertTrue(primaryReceived[0].startsWith("\$LGN,"))
+            assertTrue(primaryReceived[1].startsWith("\$PVT,"))
+
+            assertEquals(2, emergencyReceived.size)
+            assertTrue(emergencyReceived[0].startsWith("\$EPB,EMR,"))
+            assertTrue(emergencyReceived[1].startsWith("\$EPB,SEM,"))
+        } finally {
+            runCatching { primaryServer.close() }
+            runCatching { emergencyServer.close() }
+            t1.join(1000)
+            t2.join(1000)
+        }
+    }
 }

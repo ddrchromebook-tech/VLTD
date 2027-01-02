@@ -42,21 +42,7 @@ class AppPreferences(context: Context) {
 
     init {
         synchronized(vaultLock) {
-            if (!legacyFallbackCleaned) {
-                // Clean up any ancient legacy plaintext fallback file from v1.0
-                runCatching { appContext.deleteSharedPreferences(LEGACY_FALLBACK_PREFS_NAME) }
-                legacyFallbackCleaned = true
-            }
-
             isSecureStorageAvailable = verifyKeystoreReady()
-            if (isSecureStorageAvailable && !migratedFromLegacyEncryptedPrefs) {
-                val tinkDone = migrateFromLegacyEncryptedPrefsIfNeeded()
-                val plainDone = migrateLegacyPlaintextPiiDrafts()
-                val uiDraftDone = migrateLegacyUiDrafts()
-                if (tinkDone && plainDone && uiDraftDone) {
-                    migratedFromLegacyEncryptedPrefs = true
-                }
-            }
         }
     }
 
@@ -89,7 +75,6 @@ class AppPreferences(context: Context) {
     fun clearVahanLogin() {
         saveEncryptedSecret(KEY_VAHAN_USER, "")
         saveEncryptedSecret(KEY_VAHAN_PASS, "")
-        clearLegacyEncryptedKeys(listOf(KEY_VAHAN_USER, KEY_VAHAN_PASS))
     }
 
     // Encrypted GPSBull OTA credentials (persist permanently across restarts & APK updates)
@@ -133,12 +118,10 @@ class AppPreferences(context: Context) {
     fun clearGpsBullLogin() {
         saveEncryptedSecret(KEY_GPSBULL_USER, "")
         saveEncryptedSecret(KEY_GPSBULL_PASS, "")
-        clearLegacyEncryptedKeys(listOf(KEY_GPSBULL_USER, KEY_GPSBULL_PASS))
     }
 
     fun clearGithubToken() {
         saveEncryptedSecret(KEY_GITHUB_TOKEN, "")
-        clearLegacyEncryptedKeys(listOf(KEY_GITHUB_TOKEN))
     }
 
     @SuppressLint("ApplySharedPref")
@@ -164,8 +147,6 @@ class AppPreferences(context: Context) {
                 .remove(KEY_DRAFT_IMEI)
                 .remove(KEY_DRAFT_PDF_PATH)
                 .commit()
-            clearLegacyEncryptedKeys(ENCRYPTED_DRAFT_KEYS)
-            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
         }
     }
 
@@ -183,8 +164,8 @@ class AppPreferences(context: Context) {
         }).apply()
 
     var pollIntervalSeconds: Int
-        get() = prefs.getInt("poll_interval_sec", 5).coerceIn(3, 60)
-        set(value) = prefs.edit().putInt("poll_interval_sec", value.coerceIn(3, 60)).apply()
+        get() = prefs.getInt("poll_interval_sec", 3).coerceIn(2, 60)
+        set(value) = prefs.edit().putInt("poll_interval_sec", value.coerceIn(2, 60)).apply()
 
     var keepAliveEnabled: Boolean
         get() = prefs.getBoolean("keep_alive_enabled", true)
@@ -556,194 +537,18 @@ class AppPreferences(context: Context) {
         }
     }
 
-    /**
-     * One-time migration from legacy EncryptedSharedPreferences (`vltd_secure_prefs`)
-     * into `vltd_vault_prefs` so existing users keep their saved credentials on upgrade.
-     * Commits migration marker & deletes `vltd_secure_prefs` ONLY after ALL non-empty legacy
-     * entries have been encrypted and committed to `vltd_vault_prefs`.
-     */
-    @Suppress("DEPRECATION")
-    @SuppressLint("ApplySharedPref")
-    private fun migrateFromLegacyEncryptedPrefsIfNeeded(): Boolean {
-        if (vaultPrefs.getBoolean(KEY_MIGRATED_FROM_TINK, false)) return true
-
-        val rawLegacyEmpty = runCatching {
-            appContext.getSharedPreferences(LEGACY_SECURE_PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty()
-        }.getOrDefault(false)
-        if (rawLegacyEmpty) {
-            val marked = vaultPrefs.edit().putBoolean(KEY_MIGRATED_FROM_TINK, true).commit()
-            if (marked) {
-                runCatching { appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME) }
-            }
-            return marked
-        }
-
-        val legacyKeys = listOf(
-            KEY_VAHAN_USER,
-            KEY_VAHAN_PASS,
-            KEY_GPSBULL_USER,
-            KEY_GPSBULL_PASS,
-            KEY_GITHUB_TOKEN,
-            KEY_DRAFT_RAW_DETAILS,
-            KEY_DRAFT_CUST_NAME,
-            KEY_DRAFT_CUST_MOBILE,
-            KEY_DRAFT_ACTV_CODE
-        )
-        val allPersisted = runCatching {
-            val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
-                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val legacy = androidx.security.crypto.EncryptedSharedPreferences.create(
-                appContext,
-                LEGACY_SECURE_PREFS_NAME,
-                masterKey,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            var ok = true
-            for (k in legacyKeys) {
-                if (vaultPrefs.getString(k, null).isNullOrBlank()) {
-                    val v = legacy.getString(k, "").orEmpty()
-                    if (v.isNotEmpty() && !saveEncryptedSecret(k, v)) {
-                        ok = false
-                    }
-                }
-            }
-            ok
-        }.getOrDefault(false)
-
-        if (allPersisted) {
-            val marked = vaultPrefs.edit().putBoolean(KEY_MIGRATED_FROM_TINK, true).commit()
-            if (marked) {
-                runCatching { appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME) }
-            }
-            return marked
-        }
-        return false
-    }
-
-    @Suppress("DEPRECATION")
-    @SuppressLint("ApplySharedPref")
-    private fun clearLegacyEncryptedKeys(keys: List<String>) = synchronized(vaultLock) {
-        val rawEmpty = runCatching {
-            appContext.getSharedPreferences(LEGACY_SECURE_PREFS_NAME, Context.MODE_PRIVATE).all.isEmpty()
-        }.getOrDefault(true)
-        if (rawEmpty) return@synchronized
-
-        runCatching {
-            val masterKey = androidx.security.crypto.MasterKey.Builder(appContext)
-                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val legacy = androidx.security.crypto.EncryptedSharedPreferences.create(
-                appContext,
-                LEGACY_SECURE_PREFS_NAME,
-                masterKey,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            val editor = legacy.edit()
-            var removedAny = false
-            for (k in keys) {
-                if (legacy.contains(k)) {
-                    editor.remove(k)
-                    removedAny = true
-                }
-            }
-            if (removedAny) {
-                editor.commit()
-            }
-            if (legacy.all.isEmpty()) {
-                appContext.deleteSharedPreferences(LEGACY_SECURE_PREFS_NAME)
-            }
-        }
-    }
-
-    @SuppressLint("ApplySharedPref")
-    private fun migrateLegacyPlaintextPiiDrafts(): Boolean {
-        var allMigrated = true
-        var anyRemoved = false
-        val plainEditor = prefs.edit()
-        for (key in ENCRYPTED_DRAFT_KEYS) {
-            if (prefs.contains(key)) {
-                val legacyVal = prefs.getString(key, "").orEmpty()
-                when {
-                    legacyVal.isEmpty() -> {
-                        plainEditor.remove(key)
-                        anyRemoved = true
-                    }
-                    !vaultPrefs.getString(key, null).isNullOrBlank() -> {
-                        plainEditor.remove(key)
-                        anyRemoved = true
-                    }
-                    saveEncryptedSecret(key, legacyVal) -> {
-                        plainEditor.remove(key)
-                        anyRemoved = true
-                    }
-                    else -> {
-                        // Preserve plaintext draft until Keystore encryption succeeds
-                        allMigrated = false
-                    }
-                }
-            }
-        }
-        if (anyRemoved) {
-            plainEditor.commit()
-        }
-        return allMigrated
-    }
-
-    @SuppressLint("ApplySharedPref")
-    private fun migrateLegacyUiDrafts(): Boolean {
-        val uiPrefs = runCatching {
-            appContext.getSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME, Context.MODE_PRIVATE)
-        }.getOrNull() ?: return true
-
-        if (uiPrefs.all.isEmpty()) {
-            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
-            return true
-        }
-
-        if (!uiPrefs.contains(KEY_DRAFT_RECEIPT_VEH)) {
-            return true
-        }
-
-        val legacyVal = uiPrefs.getString(KEY_DRAFT_RECEIPT_VEH, "").orEmpty()
-        val migrated = when {
-            legacyVal.isEmpty() -> true
-            !vaultPrefs.getString(KEY_DRAFT_RECEIPT_VEH, null).isNullOrBlank() -> true
-            else -> saveEncryptedSecret(KEY_DRAFT_RECEIPT_VEH, legacyVal)
-        }
-        if (!migrated) {
-            // Preserve legacy draft until Keystore encryption succeeds
-            return false
-        }
-        val removed = uiPrefs.edit().remove(KEY_DRAFT_RECEIPT_VEH).commit()
-        if (removed && uiPrefs.all.isEmpty()) {
-            runCatching { appContext.deleteSharedPreferences(LEGACY_UI_DRAFT_PREFS_NAME) }
-        }
-        return removed
-    }
-
     companion object {
         private val vaultLock = Any()
         private val secretMemoryCache = ConcurrentHashMap<String, String>()
         private val dirtyInMemoryKeys = ConcurrentHashMap.newKeySet<String>()
         private val permanentlyUnreadableKeys = ConcurrentHashMap.newKeySet<String>()
-        @Volatile
-        private var migratedFromLegacyEncryptedPrefs: Boolean = false
-        @Volatile
-        private var legacyFallbackCleaned: Boolean = false
 
         private const val PLAIN_PREFS_NAME = "vltd_app_prefs"
         private const val VAULT_PREFS_NAME = "vltd_vault_prefs"
-        private const val LEGACY_SECURE_PREFS_NAME = "vltd_secure_prefs"
-        private const val LEGACY_FALLBACK_PREFS_NAME = "vltd_secure_fallback"
-        private const val LEGACY_UI_DRAFT_PREFS_NAME = "vltd_ui_drafts"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val VAULT_KEY_ALIAS = "vltd_aes_gcm_vault_key_v1"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val BLOB_V2_PREFIX = "v2:"
-        private const val KEY_MIGRATED_FROM_TINK = "_migrated_from_tink_v1"
 
         private const val KEY_VAHAN_USER = "vahan_user"
         private const val KEY_VAHAN_PASS = "vahan_pass"

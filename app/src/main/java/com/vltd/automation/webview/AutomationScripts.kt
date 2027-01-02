@@ -3239,44 +3239,6 @@ object AutomationScripts {
     """.trimIndent()
 
     /**
-     * Single-shot Base64 attach helper (kept for small PDFs / backward compatibility; dispatches change ONCE).
-     */
-    fun attachBase64PdfToUploadWidgetJs(base64Data: String, fileName: String): String = """
-        (function() {
-            var panel = document.getElementById('out_pnl') || document.querySelector('.ui-fileupload');
-            if (!panel) return JSON.stringify({ status: 'NO_UPLOAD_PANEL' });
-            var fileInput = panel.querySelector('input[type="file"]');
-            if (!fileInput) return JSON.stringify({ status: 'NO_FILE_INPUT' });
-            try {
-                var binStr = atob(${q(base64Data)});
-                var len = binStr.length;
-                var bytes = new Uint8Array(len);
-                for (var i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
-                var file = new File([bytes], ${q(fileName)}, { type: 'application/pdf' });
-                var dt = new DataTransfer();
-                dt.items.add(file);
-                fileInput.files = dt.files;
-
-                var beforeRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
-                fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-                var afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
-                var uploadReady = !!panel.querySelector('.ui-fileupload-upload:not(.ui-state-disabled):not([disabled])');
-                if (afterRows <= beforeRows && !uploadReady && window.jQuery) {
-                    try { jQuery(fileInput).trigger('change'); } catch (ignore) {}
-                    afterRows = panel.querySelectorAll('.ui-fileupload-files tr, .ui-fileupload-row').length;
-                }
-                return JSON.stringify({
-                    status: 'ATTACHED',
-                    fileCount: fileInput.files.length,
-                    queuedRows: afterRows
-                });
-            } catch (e) {
-                return JSON.stringify({ status: 'ERROR', message: String(e) });
-            }
-        })();
-    """.trimIndent()
-
-    /**
      * Inspects PrimeFaces <p:fileUpload> queue & error state inside #out_pnl / .ui-fileupload.
      */
     fun checkUploadQueuedStateJs(): String = """

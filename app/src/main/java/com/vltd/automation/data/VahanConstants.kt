@@ -29,7 +29,7 @@ object VahanConstants {
     const val DEFAULT_SIM_HOST = "localhost"
     const val DEFAULT_SIM_PRIMARY_PORT = 9031
     const val DEFAULT_SIM_EMERGENCY_PORT = 9032
-    const val DEFAULT_SIM_INTERVAL_SEC = 10
+    const val DEFAULT_SIM_INTERVAL_SEC = 4
     const val DEFAULT_SIM_RTO_CODE = "GJ-16"
     const val DEFAULT_SIM_LATITUDE = 21.705100
     const val DEFAULT_SIM_LONGITUDE = 72.995900

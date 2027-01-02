@@ -318,7 +318,7 @@ class VltdSimulatorService : Service() {
                     ),
                     mobile = VltdPacketBuilder.normalizeMobile(intent.getStringExtra(EXTRA_MOBILE).orEmpty())
                 )
-                val intervalSec = intent.getIntExtra(EXTRA_INTERVAL_SEC, 10).coerceIn(2, 300)
+                val intervalSec = intent.getIntExtra(EXTRA_INTERVAL_SEC, 4).coerceIn(2, 300)
 
                 if (!promoteToForeground("Simulating VLTD packets -> ${endpoint.host}:${endpoint.primaryPort}")) {
                     VltdSimulatorState.appendLog("Foreground start unavailable; stopping simulator service.")
@@ -424,34 +424,41 @@ class VltdSimulatorService : Service() {
                         "--- [Cycle #$cycle] Pushing RED packets: ${pendingTypes.joinToString(" -> ") { it.code }}$skippedNote ---"
                     )
 
-                    var okCount = 0
-                    var attemptedCount = 0
-                    for (ptype in pendingTypes) {
-                        if (!isActive || loopGeneration.get() != myGen) break
-                        // Re-check before EVERY individual packet in case portal turned this check GREEN mid-cycle
+                    val results = VltdTcpClient.sendSequence(
+                        endpoint = endpoint,
+                        baseConfig = config,
+                        types = pendingTypes,
+                        stepDelayMs = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS,
+                        seqNumProvider = VltdSimulatorState::nextSequenceNumber,
+                        shouldSend = { ptype ->
+                            if (!isActive || loopGeneration.get() != myGen) {
+                                false
+                            } else {
+                                val (stillPending, _) = VltdSimulatorState.pendingAndSkippedFor(
+                                    config.vehicleReg,
+                                    config.imei
+                                )
+                                if (ptype !in stillPending) {
+                                    VltdSimulatorState.appendLog("SKIP [${ptype.label}] — already GREEN on portal.")
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                        }
+                    ) { _, _, res ->
+                        if (!isActive || loopGeneration.get() != myGen) return@sendSequence
+                        VltdSimulatorState.recordPacketResult(res)
                         val (stillPending, _) = VltdSimulatorState.pendingAndSkippedFor(
                             config.vehicleReg,
                             config.imei
                         )
-                        if (ptype !in stillPending) {
-                            VltdSimulatorState.appendLog("SKIP [${ptype.label}] — already GREEN on portal.")
-                            continue
-                        }
-                        attemptedCount++
-                        val seq = VltdSimulatorState.nextSequenceNumber()
-                        val res = VltdTcpClient.sendPacket(
-                            endpoint = endpoint,
-                            config = config.copy(seqNum = seq),
-                            type = ptype
-                        )
-                        if (!isActive || loopGeneration.get() != myGen) break
-                        if (res.success) okCount++
-                        VltdSimulatorState.recordPacketResult(res)
                         updateNotification(
-                            "TX: ${VltdSimulatorState.snapshot.packetsSent} • ${ptype.code} (${stillPending.size} red left) -> ${endpoint.host}:${res.port}"
+                            "TX: ${VltdSimulatorState.snapshot.packetsSent} • ${res.packetType.code} (${stillPending.size} red left) -> ${endpoint.host}:${res.port}"
                         )
-                        delay(650L)
                     }
+                    val attemptedCount = results.size
+                    val okCount = results.count { it.success }
                     if (!isActive || loopGeneration.get() != myGen) break
                     if (attemptedCount > 0 && okCount == 0) {
                         VltdSimulatorState.update {

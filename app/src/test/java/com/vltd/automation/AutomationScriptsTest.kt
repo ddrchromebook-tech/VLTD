@@ -91,7 +91,6 @@ class AutomationScriptsTest {
             AutomationScripts.clearUploadChunksJs(),
             AutomationScripts.uploadChunkAppendJs("JVBERi0xLjQK"),
             AutomationScripts.uploadChunkAttachJs("Fitment_Receipt_GJ01XX0001.pdf"),
-            AutomationScripts.attachBase64PdfToUploadWidgetJs("JVBERi0xLjQK", "Fitment_Receipt_GJ01XX0001.pdf"),
             AutomationScripts.checkUploadQueuedStateJs(),
             AutomationScripts.clickUploadFitmentButtonJs()
         )

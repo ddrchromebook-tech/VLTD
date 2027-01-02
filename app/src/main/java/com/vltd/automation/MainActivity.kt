@@ -161,6 +161,10 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var simRtoAdapter: SubstringSelectAdapter? = null
     private var simCoordsManuallyPinned: Boolean = false
     private var simFieldsDirty: Boolean = false
+    private var gpsBullLoadedOnce: Boolean = false
+    private var lastRenderedSimRunning: Boolean? = null
+    private var lastRenderedSimPushBusy: Boolean? = null
+    private var lastRenderedSimLogsRef: List<String>? = null
 
     private var isProgrammaticUpdate: Boolean = false
     private var isSyncingBottomNav: Boolean = false
@@ -384,14 +388,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             }
         }
 
-        // Open Vahan login panel directly by default unless an existing session cookie is already present
+        // Open Vahan login panel directly by default unless an existing session cookie is already present.
+        // GPSBull OTA WebView is loaded lazily ONLY when GPSBull OTA is enabled or opened, keeping startup light & fast.
         val initialVahanUrl = if (VahanKeepAliveClient.hasSessionCookie()) {
             VahanConstants.VAHAN_HOME_URL
         } else {
             VahanConstants.VAHAN_LOGIN_URL
         }
         vahanWebView.loadUrl(initialVahanUrl)
-        gpsBullWebView.loadUrl(VahanConstants.GPSBULL_OTA_SEND_URL)
+        if (prefs.gpsBullOtaEnabled) {
+            ensureGpsBullWebViewLoaded()
+        }
 
         // Silent background update check on launch
         if (prefs.autoCheckUpdates) {
@@ -740,7 +747,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                         if (UrlValidator.isTrustedVahanLoginUrl(safeUrl) && prefs.hasVahanLogin()) {
                             vahanAutoFillJob?.cancel()
                             vahanAutoFillJob = lifecycleScope.launch {
-                                delay(280L)
+                                delay(120L)
                                 if (!isFinishing && !isDestroyed) {
                                     autoFillVahanLoginOnPage(showToast = false, forceRefill = false)
                                 }
@@ -1740,8 +1747,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         showMainTab(MainTab.BROWSER, syncBottomNav = true)
     }
 
+    private fun ensureGpsBullWebViewLoaded() {
+        if (gpsBullLoadedOnce || !::gpsBullWebView.isInitialized) return
+        gpsBullLoadedOnce = true
+        gpsBullWebView.loadUrl(VahanConstants.GPSBULL_OTA_SEND_URL)
+    }
+
     private fun switchPortalInternal(tab: PortalTab) {
         activePortal = tab
+        if (tab == PortalTab.GPSBULL) {
+            ensureGpsBullWebViewLoaded()
+        }
         vahanWebView.visibility = if (tab == PortalTab.VAHAN) View.VISIBLE else View.INVISIBLE
         gpsBullWebView.visibility = if (tab == PortalTab.GPSBULL) View.VISIBLE else View.INVISIBLE
 
@@ -2305,6 +2321,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.switchEnableGpsBullOta.setOnCheckedChangeListener { _, isChecked ->
             if (isProgrammaticUpdate) return@setOnCheckedChangeListener
             prefs.gpsBullOtaEnabled = isChecked
+            if (isChecked) ensureGpsBullWebViewLoaded()
             withProgrammaticUpdate {
                 binding.switchSettingsGpsBullOta.isChecked = isChecked
             }
@@ -2968,7 +2985,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     endpoint = endpoint,
                     baseConfig = config,
                     types = pendingTypes,
-                    stepDelayMs = 600L,
+                    stepDelayMs = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS,
                     seqNumProvider = VltdSimulatorState::nextSequenceNumber
                 ) { idx, total, res ->
                     VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
@@ -3065,37 +3082,45 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         )
         binding.tvSimStatusBadge.setTextColor(ContextCompat.getColor(this, fgRes))
 
-        if (snap.running) {
-            binding.btnSimStartStop.setText(R.string.btn_sim_stop)
-            binding.btnSimStartStop.backgroundTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.vltd_error))
-        } else {
-            binding.btnSimStartStop.setText(R.string.btn_sim_start)
-            binding.btnSimStartStop.backgroundTintList =
-                ColorStateList.valueOf(ContextCompat.getColor(this, R.color.vltd_primary))
+        val pushBusy = simPushJob?.isActive == true
+        if (lastRenderedSimRunning != snap.running || lastRenderedSimPushBusy != pushBusy) {
+            lastRenderedSimRunning = snap.running
+            lastRenderedSimPushBusy = pushBusy
+            if (snap.running) {
+                binding.btnSimStartStop.setText(R.string.btn_sim_stop)
+                binding.btnSimStartStop.backgroundTintList =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.vltd_error))
+            } else {
+                binding.btnSimStartStop.setText(R.string.btn_sim_start)
+                binding.btnSimStartStop.backgroundTintList =
+                    ColorStateList.valueOf(ContextCompat.getColor(this, R.color.vltd_primary))
+            }
+
+            val editable = !snap.running
+            binding.etSimImei.isEnabled = editable
+            binding.etSimVehicleReg.isEnabled = editable
+            binding.etSimHost.isEnabled = editable
+            binding.etSimPrimaryPort.isEnabled = editable
+            binding.etSimEmergencyPort.isEnabled = editable
+            binding.etSimInterval.isEnabled = editable
+            binding.etSimVendor.isEnabled = editable
+            binding.etSimFirmware.isEnabled = editable
+            binding.actvSimRto.isEnabled = editable
+            binding.etSimLat.isEnabled = editable
+            binding.etSimLon.isEnabled = editable
+            binding.etSimLocationLink.isEnabled = editable
+            binding.btnSimPasteExtractLink.isEnabled = editable
+            binding.btnSimPushAllFive.isEnabled = editable && !pushBusy
+            setSinglePushButtonsEnabled(!pushBusy)
         }
 
-        val editable = !snap.running
-        binding.etSimImei.isEnabled = editable
-        binding.etSimVehicleReg.isEnabled = editable
-        binding.etSimHost.isEnabled = editable
-        binding.etSimPrimaryPort.isEnabled = editable
-        binding.etSimEmergencyPort.isEnabled = editable
-        binding.etSimInterval.isEnabled = editable
-        binding.etSimVendor.isEnabled = editable
-        binding.etSimFirmware.isEnabled = editable
-        binding.actvSimRto.isEnabled = editable
-        binding.etSimLat.isEnabled = editable
-        binding.etSimLon.isEnabled = editable
-        binding.etSimLocationLink.isEnabled = editable
-        binding.btnSimPasteExtractLink.isEnabled = editable
-        binding.btnSimPushAllFive.isEnabled = editable && (simPushJob?.isActive != true)
-        setSinglePushButtonsEnabled(simPushJob?.isActive != true)
-
-        binding.tvSimLogs.text = if (snap.logs.isEmpty()) {
-            getString(R.string.sim_logs_empty)
-        } else {
-            snap.logs.joinToString("\n")
+        if (lastRenderedSimLogsRef !== snap.logs) {
+            lastRenderedSimLogsRef = snap.logs
+            binding.tvSimLogs.text = if (snap.logs.isEmpty()) {
+                getString(R.string.sim_logs_empty)
+            } else {
+                snap.logs.joinToString("\n")
+            }
         }
     }
 
@@ -3485,6 +3510,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         binding.switchSettingsGpsBullOta.setOnCheckedChangeListener { _, isChecked ->
             if (isProgrammaticUpdate) return@setOnCheckedChangeListener
             prefs.gpsBullOtaEnabled = isChecked
+            if (isChecked) ensureGpsBullWebViewLoaded()
             withProgrammaticUpdate { binding.switchEnableGpsBullOta.isChecked = isChecked }
             updateActivationRunButtonLabel()
         }
@@ -3549,7 +3575,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
 
         binding.btnSaveWorkflowSettings.setOnClickListener {
             prefs.otaState = binding.etOtaState.text?.toString().orEmpty()
-            prefs.pollIntervalSeconds = binding.etPollSeconds.text?.toString()?.toIntOrNull() ?: 5
+            prefs.pollIntervalSeconds = binding.etPollSeconds.text?.toString()?.toIntOrNull() ?: 3
             prefs.keepAliveEnabled = binding.switchKeepAlive.isChecked
             persistEnteredGithubTokenIfProvided()
 

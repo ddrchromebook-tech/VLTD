@@ -230,6 +230,25 @@ class SecurityAndStorageTest {
         val shot2 = LocalMediaStorage.buildErrorScreenshotFileName("GJ01XX0001", "20261230_111000_001")
         assertTrue(shot1.startsWith("VLTD_Error_GJ01XX0001_20261230_111000_001_") && shot1.endsWith(".png"))
         assertNotEquals("Sequence counter should avoid filename collisions", shot1, shot2)
+
+        // Binary-search quality selector picks the lowest index (highest quality) fitting under limit
+        // and aborts in 1 probe when even the lowest quality exceeds the limit.
+        val sizes = intArrayOf(150_000, 120_000, 95_000, 78_000, 62_000, 48_000, 35_000, 24_000)
+        var probes = 0
+        val bestIdx = com.vltd.automation.storage.PdfSizeOptimizer.findBestQualityIndex(sizes.size) { i ->
+            probes++
+            sizes[i] <= 80_000
+        }
+        assertEquals(3, bestIdx)
+        assertTrue("Binary search should take <= 4 probes (took $probes)", probes <= 4)
+
+        var hopelessProbes = 0
+        val noneIdx = com.vltd.automation.storage.PdfSizeOptimizer.findBestQualityIndex(sizes.size) {
+            hopelessProbes++
+            false
+        }
+        assertEquals(-1, noneIdx)
+        assertEquals("Hopeless scale must abort in exactly 1 probe", 1, hopelessProbes)
     }
 
     @Test

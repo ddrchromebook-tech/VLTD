@@ -130,12 +130,6 @@ object VahanKeepAliveClient {
         }
     }
 
-    /**
-     * Synchronous blocking keep-alive ping retained for non-coroutine compatibility.
-     */
-    fun ping(userAgent: String? = null): KeepAlivePingResult =
-        executePing(userAgent, AtomicReference(null), AtomicBoolean(false))
-
     private fun executePing(
         userAgent: String?,
         activeConnection: AtomicReference<HttpURLConnection?>,

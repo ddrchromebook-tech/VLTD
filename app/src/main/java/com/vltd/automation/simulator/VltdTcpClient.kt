@@ -3,9 +3,13 @@ package com.vltd.automation.simulator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.ConnectException
 import java.net.Inet4Address
@@ -16,6 +20,8 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -58,10 +64,12 @@ data class VltdTcpEndpoint(
         const val DEFAULT_HOST = "localhost"
         const val DEFAULT_PRIMARY_PORT = 9031
         const val DEFAULT_EMERGENCY_PORT = 9032
-        const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
-        const val DEFAULT_SO_TIMEOUT_MS = 8_000
+        const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
+        const val DEFAULT_SO_TIMEOUT_MS = 4_000
         const val DEFAULT_MAX_RETRIES = 2
-        const val DEFAULT_RETRY_BASE_DELAY_MS = 700L
+        const val DEFAULT_RETRY_BASE_DELAY_MS = 300L
+        const val DEFAULT_STEP_DELAY_MS = 120L
+        const val DEFAULT_EMERGENCY_STEP_DELAY_MS = 150L
 
         private val SCHEME_PREFIX_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""")
         private val VALID_HOST_REGEX =
@@ -106,6 +114,38 @@ data class PacketSendResult(
  * idle sockets after receiving a packet.
  */
 object VltdTcpClient {
+
+    private const val DNS_CACHE_TTL_MS = 60_000L
+
+    private data class CachedDnsEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+
+    internal fun clearDnsCache() {
+        dnsCache.clear()
+    }
+
+    internal fun resolveAddressesCached(host: String, bypassCache: Boolean = false): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        if (!bypassCache) {
+            val cached = dnsCache[host]
+            if (cached != null && cached.expiresAtMs > now && cached.addresses.isNotEmpty()) {
+                return cached.addresses
+            }
+        }
+        val sorted = sortAddressesPreferIpv4(InetAddress.getAllByName(host))
+        if (sorted.isNotEmpty()) {
+            dnsCache[host] = CachedDnsEntry(sorted, now + DNS_CACHE_TTL_MS)
+        }
+        return sorted
+    }
+
+    internal fun invalidateDnsCache(host: String) {
+        dnsCache.remove(host)
+    }
 
     internal fun sortAddressesPreferIpv4(addresses: Array<InetAddress>): List<InetAddress> {
         val ipv4 = addresses.filterIsInstance<Inet4Address>()
@@ -176,11 +216,14 @@ object VltdTcpClient {
                 currentCoroutineContext().ensureActive()
                 attemptsDone = attempt + 1
 
-                if (resolvedCandidates.isEmpty() || lastError is UnknownHostException) {
+                if (resolvedCandidates.isEmpty() || lastError != null) {
                     resolvedCandidates = try {
-                        val all = InetAddress.getAllByName(safeEndpoint.host)
-                        sortAddressesPreferIpv4(all)
+                        resolveAddressesCached(
+                            host = safeEndpoint.host,
+                            bypassCache = attempt > 0 || lastError != null
+                        )
                     } catch (ex: UnknownHostException) {
+                        invalidateDnsCache(safeEndpoint.host)
                         lastError = ex
                         if (attempt < totalAttempts - 1) {
                             delay((retryBaseDelayMs * (attempt + 1)).coerceAtLeast(100L))
@@ -239,6 +282,7 @@ object VltdTcpClient {
                 } catch (ex: Exception) {
                     // Re-throw cancellation if our job was cancelled while blocking in connect/read
                     currentCoroutineContext().ensureActive()
+                    invalidateDnsCache(safeEndpoint.host)
                     lastError = ex
                     val canRetry = attempt < totalAttempts - 1 && isTransientConnectError(ex)
                     if (!canRetry) break
@@ -265,36 +309,82 @@ object VltdTcpClient {
     }
 
     /**
-     * Transmits a sequence of VLTD packets in order with a short step delay between packets.
-     * Pass [seqNumProvider] to draw unique monotonic sequence numbers from a shared counter.
+     * Transmits a batch of VLTD packets preserving intra-port order (`LGN -> HEL -> PVT` on Primary,
+     * `EMR -> SEM` on Emergency). When Primary and Emergency use distinct ports and both lanes have
+     * packets, both port lanes run concurrently in parallel so 5-packet bursts finish ~2x-6x faster.
+     *
+     * Pass [seqNumProvider] to draw unique monotonic sequence numbers from a shared counter, and
+     * optional [shouldSend] to skip packets that turned GREEN mid-batch.
      */
     suspend fun sendSequence(
         endpoint: VltdTcpEndpoint,
         baseConfig: VltdPacketConfig,
         types: List<VltdPacketType> = VltdPacketType.FULL_SEQUENCE,
         startingSeqNum: Int = 1,
-        stepDelayMs: Long = 600L,
+        stepDelayMs: Long = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS,
         seqNumProvider: (() -> Int)? = null,
+        shouldSend: ((VltdPacketType) -> Boolean)? = null,
         onStep: (suspend (index: Int, total: Int, result: PacketSendResult) -> Unit)? = null
     ): List<PacketSendResult> {
-        val results = mutableListOf<PacketSendResult>()
+        if (types.isEmpty()) return emptyList()
+        val safeEndpoint = endpoint.normalized()
         val total = types.size
-        var localSeq = startingSeqNum.coerceAtLeast(1)
+        val localSeq = AtomicInteger(startingSeqNum.coerceAtLeast(1))
+        val completedCount = AtomicInteger(0)
+        val callbackMutex = Mutex()
+        fun nextSeq(): Int = seqNumProvider?.invoke() ?: localSeq.getAndIncrement()
 
-        types.forEachIndexed { idx, type ->
-            currentCoroutineContext().ensureActive()
-            val seq = seqNumProvider?.invoke() ?: localSeq++
-            val result = sendPacket(
-                endpoint = endpoint,
-                config = baseConfig.copy(seqNum = seq),
-                type = type
-            )
-            results.add(result)
-            onStep?.invoke(idx + 1, total, result)
-            if (idx < total - 1 && stepDelayMs > 0L) {
-                delay(stepDelayMs)
+        suspend fun runLane(laneTypes: List<VltdPacketType>, laneGapMs: Long): List<PacketSendResult> {
+            val laneResults = ArrayList<PacketSendResult>(laneTypes.size)
+            for ((idx, type) in laneTypes.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                if (shouldSend != null && !shouldSend(type)) {
+                    continue
+                }
+                val seq = nextSeq()
+                val result = sendPacket(
+                    endpoint = safeEndpoint,
+                    config = baseConfig.copy(seqNum = seq),
+                    type = type
+                )
+                laneResults.add(result)
+                val stepIndex = completedCount.incrementAndGet()
+                if (onStep != null) {
+                    callbackMutex.withLock {
+                        onStep.invoke(stepIndex, total, result)
+                    }
+                }
+                if (idx < laneTypes.lastIndex && laneGapMs > 0L) {
+                    delay(laneGapMs)
+                }
             }
+            return laneResults
         }
-        return results
+
+        val primaryLane = types.filterNot { it.isEmergency }
+        val emergencyLane = types.filter { it.isEmergency }
+        val canParallelizeDualPorts =
+            safeEndpoint.primaryPort != safeEndpoint.emergencyPort &&
+                primaryLane.isNotEmpty() &&
+                emergencyLane.isNotEmpty()
+
+        return if (canParallelizeDualPorts) {
+            // Warm DNS cache once before fanning out both TCP port lanes
+            withContext(Dispatchers.IO) {
+                runCatching { resolveAddressesCached(safeEndpoint.host) }
+            }
+            val emergencyGapMs = if (stepDelayMs > 0L) {
+                maxOf(stepDelayMs, VltdTcpEndpoint.DEFAULT_EMERGENCY_STEP_DELAY_MS)
+            } else {
+                0L
+            }
+            coroutineScope {
+                val primaryJob = async { runLane(primaryLane, stepDelayMs) }
+                val emergencyJob = async { runLane(emergencyLane, emergencyGapMs) }
+                primaryJob.await() + emergencyJob.await()
+            }
+        } else {
+            runLane(types, stepDelayMs)
+        }
     }
 }

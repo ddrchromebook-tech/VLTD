@@ -214,10 +214,6 @@ class AutomationEngine(
         return true
     }
 
-    fun notifyReceiptDownloadDetected(url: String) {
-        tryConsumeReceiptDownload(url)
-    }
-
     fun onReceiptBytesReceived(transferId: String, bytes: ByteArray) {
         val tid = transferId.trim()
         if (tid.isBlank() || tid != pendingReceiptTransferId) return
@@ -300,7 +296,7 @@ class AutomationEngine(
                     }
                 }
                 if (res is NavResult.Loaded) {
-                    delay(300)
+                    delay(120)
                 }
                 res
             } finally {
@@ -416,7 +412,7 @@ class AutomationEngine(
             } else {
                 consecutiveIdle = 0
             }
-            delay(250)
+            delay(100)
         }
         return false
     }
@@ -441,7 +437,7 @@ class AutomationEngine(
             if (evalJs(vahanWebView, script) == "YES") {
                 return true
             }
-            delay(250)
+            delay(100)
         }
         return false
     }
@@ -466,7 +462,7 @@ class AutomationEngine(
             ) {
                 return true
             }
-            delay(250)
+            delay(100)
         }
         return false
     }
@@ -517,7 +513,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "ADD NEW VLTD radio button not found on page.")
                 return
             }
-            if (radioRes == "CLICKED") delay(250)
+            if (radioRes == "CLICKED") delay(120)
             if (waitForElement("kit_maker", visibleOnly = true, abortOnTransientSinceMs = stepStartMs) &&
                 waitForVahanIdle(sinceMs = stepStartMs)
             ) {
@@ -552,7 +548,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "Could not select Maker TRIPPLE7BULL ($makerRes).")
                 return
             }
-            if (makerRes != "OK_ALREADY") delay(250)
+            if (makerRes != "OK_ALREADY") delay(120)
             if (waitForSelectOption(
                     "kit_alloted_model_input",
                     VahanConstants.MODEL_GPSBULL_4G_CODE,
@@ -591,7 +587,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "Could not select Model GPSBULL-4G ($modelRes).")
                 return
             }
-            if (modelRes != "OK_ALREADY") delay(250)
+            if (modelRes != "OK_ALREADY") delay(120)
             // Selecting GPSBULL-4G swaps #serialNo dropdown -> #txt_SrNo text input
             if (waitForElement("txt_SrNo", visibleOnly = true, abortOnTransientSinceMs = stepStartMs) &&
                 waitForVahanIdle(sinceMs = stepStartMs)
@@ -622,7 +618,7 @@ class AutomationEngine(
                 return
             }
 
-            delay(450)
+            delay(220)
             if (!waitForVahanIdle(12_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return
 
             imei = ""
@@ -643,7 +639,7 @@ class AutomationEngine(
                 }
                 if (errList.isNotEmpty()) break
                 if (hasRecentTransientAjaxError(stepStartMs)) break
-                delay(400)
+                delay(200)
             }
 
             if (imei.isNotBlank() && iccid.isNotBlank() && errList.isEmpty()) break
@@ -681,7 +677,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "Could not select Growspace service provider ($spRes).")
                 return
             }
-            delay(250)
+            delay(120)
             if (waitForVahanIdle(8_000L, sinceMs = stepStartMs) && !hasRecentTransientAjaxError(stepStartMs)) {
                 growspaceOk = true
                 break
@@ -713,7 +709,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "Could not select Registration Type ($regTypeRes).")
                 return
             }
-            if (regTypeRes != "OK_ALREADY") delay(250)
+            if (regTypeRes != "OK_ALREADY") delay(120)
             if (waitForVahanIdle(10_000L, sinceMs = stepStartMs) && !hasRecentTransientAjaxError(stepStartMs)) {
                 regTypeOk = true
                 break
@@ -761,7 +757,7 @@ class AutomationEngine(
                             vahanWebView,
                             AutomationScripts.fillTextInputJs("temp_reg_no", cleanChassis, fireBlur = true, stripNonAlnum = true)
                         )
-                        delay(350)
+                        delay(180)
                         if (waitForVahanIdle(10_000L, sinceMs = stepStartMs) && !hasRecentTransientAjaxError(stepStartMs)) {
                             chassisOk = true
                             break
@@ -787,7 +783,7 @@ class AutomationEngine(
                             vahanWebView,
                             AutomationScripts.fillTextInputJs("temp_eng_no", cleanEng5, fireBlur = true, stripNonAlnum = true)
                         )
-                        delay(350)
+                        delay(180)
                         if (waitForVahanIdle(10_000L, sinceMs = stepStartMs) && !hasRecentTransientAjaxError(stepStartMs)) {
                             eng5Ok = true
                             break
@@ -821,7 +817,7 @@ class AutomationEngine(
                         )
                     )
                     if (!stateRes.startsWith("OK")) break
-                    if (stateRes != "OK_ALREADY") delay(350)
+                    if (stateRes != "OK_ALREADY") delay(180)
                     if (waitForVahanIdle(10_000L, sinceMs = stepStartMs) && !hasRecentTransientAjaxError(stepStartMs)) {
                         if (input.rtoCode.isBlank() ||
                             waitForSelectOption("offCd_input", input.rtoCode, 6_000L, abortOnTransientSinceMs = stepStartMs)
@@ -848,7 +844,7 @@ class AutomationEngine(
                             AutomationScripts.selectPfOneMenuJs("widget_offCd", "offCd_input", input.rtoCode)
                         )
                         if (rtoRes.startsWith("OK")) {
-                            delay(250)
+                            delay(120)
                             waitForVahanIdle(5_000L, sinceMs = rtoStartMs)
                             if (handleExpiredDuringFlow()) return
                         } else {
@@ -886,7 +882,7 @@ class AutomationEngine(
                 failWithScreenshot(input.vahanSerial, "Get Details button not found ($clickRes).")
                 return
             }
-            delay(500)
+            delay(250)
             if (!waitForVahanIdle(15_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return
 
             val postRaw = evalJs(vahanWebView, AutomationScripts.checkPostGetDetailsStateJs())
@@ -1004,7 +1000,7 @@ class AutomationEngine(
             if (onActivationPage) {
                 // Close any lingering #dialog from a previous vehicle before switching
                 evalJs(vahanWebView, AutomationScripts.closeActivationDialogJs())
-                delay(200)
+                delay(100)
             } else {
                 listener.onStatus("Opening VLTD Activation page...", BannerSeverity.RUNNING, true)
                 val nav = navigateAndWait(vahanWebView, PortalTab.VAHAN, VahanConstants.VAHAN_ACTIVATION_URL)
@@ -1042,7 +1038,7 @@ class AutomationEngine(
                 listener.onStatus("View Activation Status button not found yet.", BannerSeverity.WARNING, false)
                 return null
             }
-            delay(500)
+            delay(220)
             if (!waitForVahanIdle(15_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return null
 
             if (hasRecentTransientAjaxError(stepStartMs)) {
@@ -1143,7 +1139,7 @@ class AutomationEngine(
                 return false
             }
             if (statusRes == "TRIGGERED") {
-                delay(350)
+                delay(180)
                 if (!waitForVahanIdle(15_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return false
             }
             if (hasRecentTransientAjaxError(stepStartMs)) {
@@ -1184,7 +1180,7 @@ class AutomationEngine(
             selObj = runCatching { JSONObject(selRaw) }.getOrNull()
             val status = selObj?.optNonNullString("status")
             if (status == "SELECTED") {
-                delay(400)
+                delay(200)
                 if (!waitForVahanIdle(12_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return false
                 if (hasRecentTransientAjaxError(stepStartMs)) {
                     if (recoverIfTransientAjaxError(stepStartMs, "Select Vehicle $targetVeh", attempt)) {
@@ -1346,37 +1342,32 @@ class AutomationEngine(
                 "Auto-Sim [$cycleLabel]: Pushing ONLY RED [${missing.joinToString(",") { it.code }}]$skippedNote for $effectiveVreg (IMEI=${UrlValidator.maskIdentifier(effectiveImei)}) -> ${safeEndpoint.summary()}"
             )
 
-            var sentOk = 0
-            var firstErr = ""
-            for ((idx, ptype) in missing.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val targetPort = safeEndpoint.portFor(ptype)
-                val greenPrefix = if (alreadyGreen.isNotEmpty()) {
-                    "Skipped ${alreadyGreen.size} green • "
-                } else {
-                    ""
-                }
+            val greenPrefix = if (alreadyGreen.isNotEmpty()) {
+                "Skipped ${alreadyGreen.size} green • "
+            } else {
+                ""
+            }
+            listener.onStatus(
+                "${greenPrefix}Pushing ${missing.size} RED [${missing.joinToString(",") { it.code }}] -> ${safeEndpoint.host}...",
+                BannerSeverity.RUNNING,
+                isRunning = true
+            )
+            val results = VltdTcpClient.sendSequence(
+                endpoint = safeEndpoint,
+                baseConfig = cfg,
+                types = missing,
+                stepDelayMs = SIM_STEP_DELAY_MS,
+                seqNumProvider = VltdSimulatorState::nextSequenceNumber
+            ) { idx, total, res ->
+                VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
                 listener.onStatus(
-                    "${greenPrefix}Pushing RED ${ptype.label} (${idx + 1}/${missing.size}) -> ${safeEndpoint.host}:$targetPort...",
+                    "${greenPrefix}RED ${res.packetType.label} ($idx/$total) -> :${res.port}",
                     BannerSeverity.RUNNING,
                     isRunning = true
                 )
-                val seq = VltdSimulatorState.nextSequenceNumber()
-                val res = VltdTcpClient.sendPacket(
-                    endpoint = safeEndpoint,
-                    config = cfg.copy(seqNum = seq),
-                    type = ptype
-                )
-                VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
-                if (res.success) {
-                    sentOk++
-                } else if (firstErr.isEmpty()) {
-                    firstErr = res.errorMessage
-                }
-                if (idx < missing.lastIndex) {
-                    delay(SIM_STEP_DELAY_MS)
-                }
             }
+            val sentOk = results.count { it.success }
+            val firstErr = results.firstOrNull { !it.success }?.errorMessage.orEmpty()
             return Triple(sentOk, missing.size, firstErr)
         }
 
@@ -1456,7 +1447,8 @@ class AutomationEngine(
 
             // Step 3: Auto-simulate ONLY whichever of the 5 VLTD TCP packets (LGN/HEL/PVT/EMR/SEM) are still RED
             var consecutiveSimFailures = 0
-            val postPushSettleMs = maxOf(2_500L, pollMs)
+            val initialSettleMs = 1_200L
+            val loopSettleMs = minOf(maxOf(1_500L, pollMs), 3_000L)
             if (autoSimulatePackets && !VltdPacketBuilder.allFiveDevicePacketsPassed(status)) {
                 val (sentOk, attempted, firstErr) = simulateMissingPacketsOnce(status, "Initial")
                 if (attempted > 0 && sentOk == 0) {
@@ -1474,7 +1466,7 @@ class AutomationEngine(
                         BannerSeverity.RUNNING,
                         isRunning = true
                     )
-                    delay(postPushSettleMs)
+                    delay(initialSettleMs)
                     status = pollStatusWithTolerance() ?: return
                 }
             }
@@ -1498,7 +1490,7 @@ class AutomationEngine(
 
                     val fivePacketsGreen = VltdPacketBuilder.allFiveDevicePacketsPassed(status)
                     if (!enableGpsBullOta && autoSimulatePackets && fivePacketsGreen) {
-                        // All 5 simulated packets are GREEN; allow up to 2 extra refreshes in case
+                        // All 5 simulated packets are GREEN; allow up to 2 quick refreshes in case
                         // Vahan auto-completes E-SIM/ACTV SMS, then finish cleanly.
                         if (postFiveGreenRechecks >= 2) {
                             break
@@ -1509,7 +1501,7 @@ class AutomationEngine(
                             BannerSeverity.RUNNING,
                             isRunning = true
                         )
-                        delay(pollMs)
+                        delay(minOf(pollMs, 2_000L))
                         status = pollStatusWithTolerance() ?: return
                         continue
                     }
@@ -1540,7 +1532,7 @@ class AutomationEngine(
                         "Waiting for portal checks (${status.passedCount}/7 green, poll #$pollCount)..."
                     }
                     listener.onStatus(waitMsg, BannerSeverity.RUNNING, isRunning = true)
-                    delay(postPushSettleMs)
+                    delay(loopSettleMs)
                     status = pollStatusWithTolerance() ?: return
                 }
             }
@@ -1685,29 +1677,28 @@ class AutomationEngine(
             }]$skippedNote -> ${safeEndpoint.summary()}"
         )
 
-        var sentOk = 0
-        var firstErr = ""
-        for ((idx, ptype) in packetsToPush.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            val port = safeEndpoint.portFor(ptype)
-            val skipPrefix = if (skippedGreen.isNotEmpty()) "Skipped ${skippedGreen.size} green • " else ""
+        val skipPrefix = if (skippedGreen.isNotEmpty()) "Skipped ${skippedGreen.size} green • " else ""
+        listener.onStatus(
+            "${skipPrefix}Pushing ${packetsToPush.size} RED [${packetsToPush.joinToString(",") { it.code }}] -> ${safeEndpoint.host}...",
+            BannerSeverity.RUNNING,
+            isRunning = true
+        )
+        val results = VltdTcpClient.sendSequence(
+            endpoint = safeEndpoint,
+            baseConfig = cfg,
+            types = packetsToPush,
+            stepDelayMs = SIM_STEP_DELAY_MS,
+            seqNumProvider = VltdSimulatorState::nextSequenceNumber
+        ) { idx, total, res ->
+            VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
             listener.onStatus(
-                "${skipPrefix}Pushing RED ${ptype.label} (${idx + 1}/${packetsToPush.size}) -> ${safeEndpoint.host}:$port...",
+                "${skipPrefix}RED ${res.packetType.label} ($idx/$total) -> :${res.port}",
                 BannerSeverity.RUNNING,
                 isRunning = true
             )
-            val seq = VltdSimulatorState.nextSequenceNumber()
-            val res = VltdTcpClient.sendPacket(safeEndpoint, cfg.copy(seqNum = seq), ptype)
-            VltdSimulatorState.recordPacketResult(res, keepCurrentStatus = true)
-            if (res.success) {
-                sentOk++
-            } else if (firstErr.isEmpty()) {
-                firstErr = res.errorMessage
-            }
-            if (idx < packetsToPush.lastIndex) {
-                delay(SIM_STEP_DELAY_MS)
-            }
         }
+        val sentOk = results.count { it.success }
+        val firstErr = results.firstOrNull { !it.success }?.errorMessage.orEmpty()
 
         if (sentOk == 0) {
             listener.onStatus(
@@ -1724,7 +1715,7 @@ class AutomationEngine(
                 BannerSeverity.RUNNING,
                 isRunning = true
             )
-            delay(2_000L)
+            delay(1_200L)
             checkActivationStatus(cleanVeh, keepRunning = false)
         } else {
             listener.onStatus(
@@ -2170,14 +2161,14 @@ class AutomationEngine(
         val tickedNow = cbObj?.optInt("tickedNow", 0) ?: 0
         var totalChecked = cbObj?.optInt("totalChecked", 0) ?: 0
         if (tickedNow > 0) {
-            delay(350)
+            delay(160)
             waitForVahanIdle(8_000L)
             // Re-run once in case checkbox #1 AJAX revealed/enabled checkbox #2
             val cbRaw2 = evalJs(vahanWebView, AutomationScripts.tickFinalActivationCheckboxesJs())
             val cbObj2 = runCatching { JSONObject(cbRaw2) }.getOrNull()
             totalChecked = cbObj2?.optInt("totalChecked", totalChecked) ?: totalChecked
             if ((cbObj2?.optInt("tickedNow", 0) ?: 0) > 0) {
-                delay(350)
+                delay(160)
                 waitForVahanIdle(8_000L)
             }
         }
@@ -2202,7 +2193,7 @@ class AutomationEngine(
             val wantName = cleanName.isNotEmpty()
             val wantMobile = cleanMobile.isNotEmpty()
             if ((!wantName || nameOk) && (!wantMobile || mobileOk)) break
-            delay(350)
+            delay(160)
             waitForVahanIdle(3_000L)
         }
 
@@ -2267,7 +2258,7 @@ class AutomationEngine(
                 listener.onStatus("Could not select criteria 'R' ($critRes).", BannerSeverity.ERROR, false)
                 return null
             }
-            if (critRes != "OK_ALREADY") delay(300)
+            if (critRes != "OK_ALREADY") delay(150)
             if (!waitForVahanIdle(10_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return null
             if (waitForElement("kitserial", maxWaitMs = 8_000L, visibleOnly = true, abortOnTransientSinceMs = stepStartMs)) {
                 kitSerialReady = true
@@ -2332,7 +2323,7 @@ class AutomationEngine(
                     failWithScreenshot(targetVeh, errs.joinToString(" | "))
                     return null
                 }
-                delay(350)
+                delay(150)
             }
 
             val pageUrl = currentUrl(vahanWebView)
@@ -2432,9 +2423,9 @@ class AutomationEngine(
                         val lateHtml = runCatching { JSONObject(lateHtmlRaw) }.getOrNull()
                         if (detectedPrintableHtml || lateHtml?.optBoolean("isPrintableHtml") == true) {
                             listener.onStatus("Saving single-page A4 Fitment Receipt PDF for $targetVeh...", BannerSeverity.RUNNING, true)
-                            delay(500)
+                            delay(200)
                             evalJs(vahanWebView, AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true))
-                            delay(550)
+                            delay(250)
                             val desktopBoundsJson = evalJs(vahanWebView, AutomationScripts.measureDesktopReceiptJs())
                             savedEntry = try {
                                 storage.captureWebViewAsReceiptPdf(
@@ -2607,7 +2598,7 @@ class AutomationEngine(
             selStatus = selObj?.optNonNullString("status")
             selCount = selObj?.optInt("count", 0) ?: 0
             if (selStatus == "SELECTED") {
-                delay(400)
+                delay(200)
                 if (!waitForVahanIdle(12_000L, sinceMs = stepStartMs) && handleExpiredDuringFlow()) return false
                 if (hasRecentTransientAjaxError(stepStartMs)) {
                     if (recoverIfTransientAjaxError(stepStartMs, "Select Upload Vehicle", attempt)) {
@@ -2678,7 +2669,7 @@ class AutomationEngine(
                 )
                 if (lastDocRes.startsWith("OK")) {
                     if (lastDocRes != "OK_ALREADY") {
-                        delay(300)
+                        delay(150)
                         if (!waitForVahanIdle(8_000L, sinceMs = docStartMs) && handleExpiredDuringFlow()) return false
                         if (hasRecentTransientAjaxError(docStartMs)) {
                             if (recoverIfTransientAjaxError(docStartMs, "Select Doc Type", attempt)) {
@@ -2717,7 +2708,7 @@ class AutomationEngine(
             if (!attached) return false
         }
 
-        delay(500)
+        delay(220)
         if (!waitForVahanIdle(12_000L, sinceMs = attachStartMs) && handleExpiredDuringFlow()) return false
         val attachTransient = consumeTransientAjaxError(attachStartMs)
         if (attachTransient != null) {
@@ -2776,7 +2767,7 @@ class AutomationEngine(
                 )
             )
             if (verifyDocRes.startsWith("OK") && verifyDocRes != "OK_ALREADY") {
-                delay(300)
+                delay(150)
                 if (!waitForVahanIdle(8_000L, sinceMs = verifyStartMs) && handleExpiredDuringFlow()) return false
             }
         }
@@ -2809,7 +2800,7 @@ class AutomationEngine(
             return false
         }
 
-        delay(500)
+        delay(220)
         val uploadIdle = waitForVahanIdle(15_000L, sinceMs = uploadStartMs)
         if (!uploadIdle && handleExpiredDuringFlow()) return false
 
@@ -2874,7 +2865,7 @@ class AutomationEngine(
             if (trigObj?.optNonNullString("status") != "CLICKED_CHOOSER") return false
             val consumed = withTimeoutOrNull(2_000L) { deferred.await() } != null
             if (!consumed) return false
-            delay(500)
+            delay(220)
             waitForVahanIdle(8_000L)
             val qRaw = evalJs(vahanWebView, AutomationScripts.checkUploadQueuedStateJs())
             val qObj = runCatching { JSONObject(qRaw) }.getOrNull()
@@ -2965,7 +2956,7 @@ class AutomationEngine(
 
     suspend fun runFullReceiptAndUpload(vehicleNo: String) {
         val entry = downloadAndRenameFitmentReceipt(vehicleNo, keepRunning = true) ?: return
-        delay(600)
+        delay(150)
         uploadFitmentLetter(vehicleNo, entry.file)
     }
 
@@ -2975,7 +2966,7 @@ class AutomationEngine(
         internal const val MAX_AJAX_STEP_ATTEMPTS = 3
         internal const val MAX_ESIM_WAIT_MS = 20 * 60 * 1000L
         internal const val MAX_SEVEN_GREEN_WAIT_MS = 25 * 60 * 1000L
-        internal const val SIM_STEP_DELAY_MS = 650L
+        internal const val SIM_STEP_DELAY_MS = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS
         internal const val MAX_SIM_CONSECUTIVE_FAIL_CYCLES = 3
         internal const val MAX_CHUNKED_UPLOAD_BYTES = 10L * 1024L * 1024L
         internal const val BASE64_CHUNK_CHARS = 128 * 1024

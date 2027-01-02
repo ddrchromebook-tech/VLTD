@@ -1339,6 +1339,9 @@ class AutomationEngine(
             } else {
                 ""
             }
+            safeEndpoint.portMismatchWarning()?.let { warn ->
+                VltdSimulatorState.appendLog("WARNING: $warn")
+            }
             VltdSimulatorState.appendLog(
                 "Auto-Sim [$cycleLabel]: Pushing ONLY RED [${missing.joinToString(",") { it.code }}]$skippedNote for $effectiveVreg (IMEI=${UrlValidator.maskIdentifier(effectiveImei)}) -> ${safeEndpoint.summary()}"
             )
@@ -1672,6 +1675,9 @@ class AutomationEngine(
             " | Skipped GREEN: ${skippedGreen.joinToString(",") { it.code }}"
         } else {
             ""
+        }
+        safeEndpoint.portMismatchWarning()?.let { warn ->
+            VltdSimulatorState.appendLog("WARNING: $warn")
         }
         VltdSimulatorState.appendLog(
             "Smart Push for ${cfg.vehicleReg} (IMEI=${UrlValidator.maskIdentifier(normalizedImei)}): Pushing RED [${

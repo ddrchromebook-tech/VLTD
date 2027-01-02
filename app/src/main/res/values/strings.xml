@@ -134,7 +134,7 @@
 
     <!-- Section 3: Fitment Receipt & Upload -->
     <string name="section_receipt_upload">Fitment Receipt &amp; Upload Letter</string>
-    <string name="desc_receipt_upload">Downloads receipt PDF renamed with the vehicle number at the end, then uploads it to Fitment Letter.</string>
+    <string name="desc_receipt_upload">Downloads single-page A4 receipt PDF (≤ 80 KB) renamed VLTD &lt;ID&gt;.pdf, then uploads it to Fitment Letter.</string>
     <string name="selected_pdf_default">PDF: Not downloaded yet</string>
     <string name="btn_pick_pdf">Pick PDF</string>
     <string name="btn_saved_files">Saved Files</string>
@@ -193,10 +193,10 @@
 
     <!-- Dialogs -->
     <string name="dialog_update_title">New Update Available</string>
-    <string name="dialog_update_versions_placeholder">Update ready to install</string>
-    <string name="dialog_update_source_default">A new version is ready to download and install.</string>
+    <string name="dialog_update_versions_placeholder">Update ready to download</string>
+    <string name="dialog_update_source_default">A new release is ready to download via your browser.</string>
     <string name="btn_close">Close</string>
-    <string name="btn_update_now">Update Now</string>
+    <string name="btn_update_now">Download Update</string>
 
     <string name="dialog_files_summary">Error screenshots (Pictures/VLTD_Errors) &amp; Fitment Receipts (Downloads/VLTD_Receipts)</string>
     <string name="dialog_files_empty">No screenshots or PDFs saved yet.</string>

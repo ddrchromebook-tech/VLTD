@@ -1,15 +1,7 @@
 package com.vltd.automation.update
 
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
-import android.os.Build
-import android.provider.Settings
 import android.util.Base64
-import androidx.core.content.FileProvider
-import androidx.core.content.pm.PackageInfoCompat
-import androidx.core.net.toUri
 import com.vltd.automation.security.UrlValidator
 import com.vltd.automation.util.NetworkResilience
 import kotlinx.coroutines.CancellationException
@@ -21,17 +13,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
-import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.ZipFile
 
 data class AppUpdateInfo(
     val versionCode: Int,
@@ -66,12 +53,7 @@ object AppUpdateChecker {
     private const val VERSION_JSON_API_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/contents/version.json"
 
-    private const val MAX_APK_BYTES = 80L * 1024L * 1024L
-    private const val MIN_APK_BYTES = 1024L
-    private const val MAX_REDIRECTS = 5
     private const val MAX_HTTP_RETRIES = 3
-    private val REDIRECT_HTTP_CODES = setOf(301, 302, 303, 307, 308)
-    private val downloadInProgress = AtomicBoolean(false)
     private val VERSION_TAG_REGEX = Regex("^[vV]?\\d+(\\.\\d+){0,3}$")
     private val TRUSTED_CDN_HOSTS = setOf(
         "objects.githubusercontent.com",
@@ -350,371 +332,38 @@ object AppUpdateChecker {
     }
 
     /**
-     * Removes previously downloaded APKs and partial files from cacheDir/updates.
-     * Skips cleanup while an update download is actively running to avoid deleting `.part`/`.apk` files.
+     * Resolves the safest HTTPS download target to open in the user's browser so updates install
+     * via the system browser/installer without declaring REQUEST_INSTALL_PACKAGES.
      */
-    fun cleanupStaleUpdates(context: Context, keepFileName: String? = null) {
-        if (downloadInProgress.get()) return
-        cleanupStaleUpdatesUnchecked(context, keepFileName)
+    fun resolveBrowserDownloadUrl(info: AppUpdateInfo): String {
+        val directApk = info.apkDownloadUrl.trim()
+        if (directApk.isNotEmpty() &&
+            isTrustedDownloadUrl(directApk) &&
+            UrlValidator.isSafeExternalHttpsUrl(directApk)
+        ) {
+            return directApk
+        }
+        val releaseHtml = info.releaseHtmlUrl.trim()
+        if (releaseHtml.isNotEmpty() && isTrustedReleaseHtmlUrl(releaseHtml)) {
+            return releaseHtml
+        }
+        return RELEASES_HTML_URL
     }
 
-    private fun cleanupStaleUpdatesUnchecked(context: Context, keepFileName: String? = null) {
+    /**
+     * Removes any leftover APK update cache files created by older versions (< v1.3.8).
+     */
+    fun cleanupStaleUpdates(context: Context) {
         runCatching {
             val updatesDir = File(context.applicationContext.cacheDir, "updates")
-            if (!updatesDir.exists() || !updatesDir.isDirectory) return
+            if (!updatesDir.exists()) return
             updatesDir.listFiles().orEmpty().forEach { file ->
-                if (file.isFile && (keepFileName == null || file.name != keepFileName)) {
-                    runCatching { file.delete() }
-                }
+                if (file.isFile) runCatching { file.delete() }
+            }
+            if (updatesDir.listFiles().isNullOrEmpty()) {
+                runCatching { updatesDir.delete() }
             }
         }
-    }
-
-    suspend fun downloadUpdateApk(
-        context: Context,
-        info: AppUpdateInfo,
-        githubToken: String = "",
-        onProgress: (Int) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        if (!downloadInProgress.compareAndSet(false, true)) {
-            return@withContext Result.failure(IllegalStateException("An update download is already in progress."))
-        }
-
-        val appContext = context.applicationContext
-        val activeConnection = AtomicReference<HttpURLConnection?>(null)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) {
-                runCatching { activeConnection.getAndSet(null)?.disconnect() }
-            }
-        }
-
-        var partFile: File? = null
-        try {
-            val token = githubToken.trim()
-            val targetUrl = when {
-                token.isNotBlank() && info.apiAssetUrl.isNotBlank() -> info.apiAssetUrl
-                info.apkDownloadUrl.isNotBlank() -> info.apkDownloadUrl
-                else -> error("No APK download link provided in this update.")
-            }
-            if (!isTrustedDownloadUrl(targetUrl)) {
-                throw SecurityException("Untrusted update download URL blocked.")
-            }
-
-            cleanupStaleUpdatesUnchecked(appContext)
-
-            val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-            val safeVer = info.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "update" }
-            val part = File(updatesDir, "VLTD-Automation-v$safeVer.apk.part")
-            partFile = part
-            val outFile = File(updatesDir, "VLTD-Automation-v$safeVer.apk")
-
-            var lastFailure: Throwable? = null
-            for (attempt in 0 until MAX_HTTP_RETRIES) {
-                currentCoroutineContext().ensureActive()
-                runCatching { part.delete() }
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = openRedirectAwareConnection(
-                        urlStr = targetUrl,
-                        token = token,
-                        isGitHubAssetApi = token.isNotBlank() && targetUrl == info.apiAssetUrl,
-                        activeConnection = activeConnection
-                    )
-                    currentCoroutineContext().ensureActive()
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        if (NetworkResilience.isTransientHttpStatus(code) && attempt + 1 < MAX_HTTP_RETRIES) {
-                            lastFailure = IllegalStateException("Download failed with HTTP $code")
-                            activeConnection.compareAndSet(conn, null)
-                            runCatching { conn.disconnect() }
-                            conn = null
-                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
-                            continue
-                        }
-                        error("Download failed with HTTP $code")
-                    }
-                    val totalBytes = conn.contentLengthLong
-                    if (totalBytes > MAX_APK_BYTES) {
-                        error("Update file exceeds maximum allowed size (80 MB).")
-                    }
-                    if (totalBytes <= 0L) {
-                        onProgress(-1)
-                    }
-
-                    var downloaded = 0L
-                    var lastPct = -1
-                    val buffer = ByteArray(16_384)
-
-                    conn.inputStream.use { input ->
-                        FileOutputStream(part).use { output ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                downloaded += read
-                                if (downloaded > MAX_APK_BYTES) {
-                                    error("Update download exceeded maximum allowed size (80 MB).")
-                                }
-                                output.write(buffer, 0, read)
-                                if (totalBytes > 0L) {
-                                    val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        onProgress(pct)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (totalBytes > 0L && downloaded != totalBytes) {
-                        if (attempt + 1 < MAX_HTTP_RETRIES) {
-                            lastFailure = IllegalStateException("Incomplete APK download ($downloaded/$totalBytes bytes).")
-                            runCatching { part.delete() }
-                            delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
-                            continue
-                        }
-                        error("Incomplete APK download ($downloaded/$totalBytes bytes). Please retry.")
-                    }
-                    if (downloaded < MIN_APK_BYTES || !hasZipMagicHeader(part) || !hasAndroidManifestInApk(part)) {
-                        error("Downloaded file is not a valid APK package (check repo visibility or token).")
-                    }
-                    verifyDownloadedApkIdentity(appContext, part)
-
-                    if (!part.renameTo(outFile)) {
-                        if (outFile.exists() && !outFile.delete()) {
-                            error("Unable to replace previous update file.")
-                        }
-                        if (!part.renameTo(outFile)) {
-                            try {
-                                part.copyTo(outFile, overwrite = true)
-                            } catch (t: Throwable) {
-                                runCatching { outFile.delete() }
-                                throw t
-                            }
-                            runCatching { part.delete() }
-                        }
-                    }
-                    onProgress(100)
-                    return@withContext Result.success(outFile)
-                } catch (ce: CancellationException) {
-                    runCatching { part.delete() }
-                    throw ce
-                } catch (t: Throwable) {
-                    runCatching { part.delete() }
-                    lastFailure = t
-                    if (NetworkResilience.isTransientException(t) && attempt + 1 < MAX_HTTP_RETRIES) {
-                        delay(NetworkResilience.retryDelayMs(attempt, baseMs = 1_200L))
-                        continue
-                    }
-                    throw t
-                } finally {
-                    if (conn != null) {
-                        activeConnection.compareAndSet(conn, null)
-                        runCatching { conn.disconnect() }
-                    }
-                }
-            }
-            Result.failure(lastFailure ?: IllegalStateException("Update download failed after retries."))
-        } catch (ce: CancellationException) {
-            runCatching { partFile?.delete() }
-            throw ce
-        } catch (t: Throwable) {
-            runCatching { partFile?.delete() }
-            currentCoroutineContext().ensureActive()
-            Result.failure(t)
-        } finally {
-            cancelHandle?.dispose()
-            runCatching { activeConnection.getAndSet(null)?.disconnect() }
-            downloadInProgress.set(false)
-        }
-    }
-
-    private suspend fun openRedirectAwareConnection(
-        urlStr: String,
-        token: String,
-        isGitHubAssetApi: Boolean,
-        activeConnection: AtomicReference<HttpURLConnection?>
-    ): HttpURLConnection {
-        var currentUrl = urlStr.trim()
-        var redirects = 0
-        while (redirects <= MAX_REDIRECTS) {
-            currentCoroutineContext().ensureActive()
-            if (!isTrustedDownloadUrl(currentUrl)) {
-                throw SecurityException("Untrusted update redirect URL blocked.")
-            }
-            val parsed = URL(currentUrl)
-            val host = parsed.host.lowercase(Locale.ROOT)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "VLTD-Automation-Android")
-                // Strictly scope Authorization header to this repository's GitHub paths; never CDN redirects
-                if (token.isNotBlank() && isRepoAuthEligible(parsed)) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-                if (isGitHubAssetApi && host == "api.github.com") {
-                    setRequestProperty("Accept", "application/octet-stream")
-                }
-            }
-            activeConnection.set(conn)
-            try {
-                val code = conn.responseCode
-                if (code in REDIRECT_HTTP_CODES) {
-                    val loc = conn.getHeaderField("Location")?.trim().orEmpty()
-                    activeConnection.compareAndSet(conn, null)
-                    conn.disconnect()
-                    if (loc.isEmpty()) error("Redirect without Location header")
-                    val resolved = UrlValidator.resolveAgainst(currentUrl, loc)
-                    if (resolved.isBlank()) error("Invalid redirect Location header")
-                    currentUrl = resolved
-                    redirects++
-                } else {
-                    return conn
-                }
-            } catch (t: Throwable) {
-                activeConnection.compareAndSet(conn, null)
-                runCatching { conn.disconnect() }
-                throw t
-            }
-        }
-        error("Too many redirects while downloading APK")
-    }
-
-    private fun getInstalledPackageInfo(pm: PackageManager, packageName: String, flags: Int): PackageInfo? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(packageName, flags)
-        }
-
-    private fun getArchivePackageInfo(pm: PackageManager, apkPath: String, flags: Int): PackageInfo? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(flags.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageArchiveInfo(apkPath, flags)
-        }
-
-    private fun verifyDownloadedApkIdentity(context: Context, apkFile: File) {
-        val pm = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            // Combine GET_SIGNING_CERTIFICATES and GET_SIGNATURES to work around AOSP #243324820
-            // on Android 13/14 where getPackageArchiveInfo leaves signingInfo == null without GET_SIGNATURES.
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-        } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNATURES
-        }
-        val archive = getArchivePackageInfo(pm, apkFile.absolutePath, flags)
-            ?: throw SecurityException("Downloaded APK metadata could not be read.")
-        if (archive.packageName != context.packageName) {
-            throw SecurityException("Downloaded APK package mismatch (${archive.packageName}).")
-        }
-
-        val installed = runCatching { getInstalledPackageInfo(pm, context.packageName, flags) }.getOrNull()
-            ?: throw SecurityException("Unable to verify installed app signing identity.")
-
-        val installedVersionCode = PackageInfoCompat.getLongVersionCode(installed)
-        val archiveVersionCode = PackageInfoCompat.getLongVersionCode(archive)
-        if (archiveVersionCode <= installedVersionCode) {
-            throw SecurityException(
-                "Downloaded APK version ($archiveVersionCode) is not newer than installed ($installedVersionCode)."
-            )
-        }
-
-        val expectedDigests = signingCertDigests(installed)
-        val actualDigests = signingCertDigests(archive)
-        if (expectedDigests.isEmpty() || actualDigests.isEmpty() || expectedDigests != actualDigests) {
-            throw SecurityException("Downloaded APK signing certificate does not match installed app.")
-        }
-    }
-
-    private fun signingCertDigests(info: PackageInfo): Set<String> {
-        val md = MessageDigest.getInstance("SHA-256")
-        val sigBytes: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo
-            val fromSigningInfo = if (signingInfo != null) {
-                val sigs = if (signingInfo.hasMultipleSigners()) {
-                    signingInfo.apkContentsSigners
-                } else {
-                    signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
-                        ?: signingInfo.signingCertificateHistory
-                }
-                sigs?.map { it.toByteArray() }.orEmpty()
-            } else {
-                emptyList()
-            }
-            if (fromSigningInfo.isNotEmpty()) {
-                fromSigningInfo
-            } else {
-                @Suppress("DEPRECATION")
-                info.signatures?.map { it.toByteArray() }.orEmpty()
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures?.map { it.toByteArray() }.orEmpty()
-        }
-        return sigBytes.map { bytes ->
-            md.reset()
-            md.digest(bytes).joinToString("") { "%02x".format(it) }
-        }.toSet()
-    }
-
-    private fun hasAndroidManifestInApk(file: File): Boolean = runCatching {
-        ZipFile(file).use { zip -> zip.getEntry("AndroidManifest.xml") != null }
-    }.getOrDefault(false)
-
-    private fun hasZipMagicHeader(file: File): Boolean = runCatching {
-        if (!file.exists() || file.length() < 4L) return@runCatching false
-        val header = ByteArray(4)
-        FileInputStream(file).use { input ->
-            if (input.read(header) != 4) return@runCatching false
-        }
-        header[0] == 0x50.toByte() &&
-            header[1] == 0x4B.toByte() &&
-            header[2] == 0x03.toByte() &&
-            header[3] == 0x04.toByte()
-    }.getOrDefault(false)
-
-    fun canInstallPackages(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
-        } else {
-            true
-        }
-
-    fun openInstallPermissionSettings(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = "package:${context.packageName}".toUri()
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        }
-    }
-
-    fun launchApkInstaller(context: Context, apkFile: File) {
-        val updatesDir = File(context.applicationContext.cacheDir, "updates").canonicalFile
-        val canonicalApk = apkFile.canonicalFile
-        val prefix = if (updatesDir.path.endsWith(File.separator)) updatesDir.path else "${updatesDir.path}${File.separator}"
-        if (!canonicalApk.path.startsWith(prefix)) {
-            throw SecurityException("APK file is outside updates cache directory.")
-        }
-        require(canonicalApk.exists() && canonicalApk.length() >= MIN_APK_BYTES) {
-            "APK file is missing or incomplete."
-        }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", canonicalApk)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
     }
 
     private data class HttpResult(

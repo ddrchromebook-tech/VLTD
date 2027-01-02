@@ -113,7 +113,7 @@ data class VltdSimulatorSnapshot(
     val running: Boolean = false,
     val status: SimulatorRunStatus = SimulatorRunStatus.STOPPED,
     val packetsSent: Int = 0,
-    val lastDetail: String = "Simulator ready (localhost:9031 / :9032)",
+    val lastDetail: String = "Simulator ready (Primary :9031 / Emergency :9032)",
     val endpointSummary: String = VltdTcpEndpoint().summary(),
     val logs: List<String> = emptyList(),
     val lastChecks: ActivationCheckSnapshot = ActivationCheckSnapshot()
@@ -544,7 +544,7 @@ class VltdSimulatorService : Service() {
                 "VLTD Packet Simulator",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Transmits simulated AIS-140 VLTD telemetry packets to your configured localhost/TCP server"
+                description = "Transmits simulated AIS-140 VLTD telemetry packets to your configured TCP server"
                 setShowBadge(false)
             }
             runCatching {
@@ -580,8 +580,11 @@ class VltdSimulatorService : Service() {
             .setContentIntent(pi)
             .addAction(0, "Stop", stopPi)
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
@@ -597,7 +600,8 @@ class VltdSimulatorService : Service() {
 
     companion object {
         const val CHANNEL_ID = "vltd_packet_simulator_channel"
-        const val NOTIFICATION_ID = 4102
+        // Must stay distinct from VahanSessionKeepAliveService (4101 active / 4102 expired)
+        const val NOTIFICATION_ID = 4103
 
         const val ACTION_START = "com.vltd.automation.simulator.ACTION_START"
         const val ACTION_STOP = "com.vltd.automation.simulator.ACTION_STOP"

@@ -8,6 +8,7 @@ import com.vltd.automation.simulator.RtoCoordinates
 import com.vltd.automation.simulator.VltdPacketBuilder
 import com.vltd.automation.simulator.VltdPacketConfig
 import com.vltd.automation.simulator.VltdPacketType
+import com.vltd.automation.simulator.VltdSimulatorService
 import com.vltd.automation.simulator.VltdSimulatorState
 import com.vltd.automation.simulator.VltdTcpClient
 import com.vltd.automation.simulator.VltdTcpEndpoint
@@ -615,5 +616,13 @@ class VltdSimulatorTest {
         )
         assertFalse(res.success)
         assertTrue("Expected formatted error message: ${res.errorMessage}", res.errorMessage.contains("2 attempts"))
+    }
+
+    @Test
+    fun simulatorNotificationIdDoesNotCollideWithKeepAliveIds() {
+        assertTrue(
+            "VltdSimulatorService.NOTIFICATION_ID must not collide with VahanSessionKeepAliveService (4101/4102)",
+            VltdSimulatorService.NOTIFICATION_ID != 4101 && VltdSimulatorService.NOTIFICATION_ID != 4102
+        )
     }
 }

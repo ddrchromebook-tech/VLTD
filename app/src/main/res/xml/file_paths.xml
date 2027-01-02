@@ -2,5 +2,4 @@
 <paths>
     <files-path name="vltd_errors" path="vltd_errors/" />
     <files-path name="vltd_receipts" path="vltd_receipts/" />
-    <cache-path name="apk_updates" path="updates/" />
 </paths>

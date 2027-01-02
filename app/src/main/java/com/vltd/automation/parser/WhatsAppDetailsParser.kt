@@ -138,7 +138,7 @@ object WhatsAppDetailsParser {
      */
     fun extractEngineLast5(raw: String): String {
         val cleaned = normalize(raw)
-            .uppercase(java.util.Locale.US)
+            .uppercase(Locale.US)
             .replace(Regex("[^A-Z0-9]"), "")
         return if (cleaned.length > 5) cleaned.takeLast(5) else cleaned
     }

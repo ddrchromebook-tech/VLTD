@@ -297,4 +297,29 @@ class AppUpdateCheckerTest {
         assertEquals("", verInfo.apkDownloadUrl)
         assertEquals(AppUpdateChecker.REPO_HTML_URL, verInfo.releaseHtmlUrl)
     }
+
+    @Test
+    fun resolvesSafeBrowserDownloadUrlWithFallbacks() {
+        val direct = AppUpdateInfo(
+            versionCode = 15,
+            versionName = "1.3.8",
+            title = "VLTD Automation v1.3.8",
+            changelog = "Security hardening",
+            apkDownloadUrl = "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.8/VLTD-Automation-v1.3.8.apk",
+            apiAssetUrl = "",
+            releaseHtmlUrl = "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.8"
+        )
+        assertEquals(direct.apkDownloadUrl, AppUpdateChecker.resolveBrowserDownloadUrl(direct))
+
+        // Untrusted APK URL falls back to trusted releaseHtmlUrl
+        val badApk = direct.copy(apkDownloadUrl = "https://evil.example.com/app.apk")
+        assertEquals(direct.releaseHtmlUrl, AppUpdateChecker.resolveBrowserDownloadUrl(badApk))
+
+        // Untrusted both falls back to RELEASES_HTML_URL
+        val badBoth = direct.copy(
+            apkDownloadUrl = "http://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.8/app.apk",
+            releaseHtmlUrl = "https://evil.example.com/releases"
+        )
+        assertEquals(AppUpdateChecker.RELEASES_HTML_URL, AppUpdateChecker.resolveBrowserDownloadUrl(badBoth))
+    }
 }

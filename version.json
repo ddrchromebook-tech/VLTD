@@ -1,8 +1,8 @@
 {
-  "versionCode": 17,
-  "versionName": "1.3.10",
-  "title": "VLTD Automation v1.3.10",
-  "changelog": "- Fixed Mobile Fitment Receipt PDF clipping & Print button: forces full 794px desktop PrimeFaces grid layout, snapshots QR canvas to crisp image, fits 100% of the certificate strictly inside the mobile WebView viewport before A4 Portrait (<= 80 KB) capture (zero edge clipping), and hooks window.print() on all Vahan pages so tapping Print in the Browser tab saves & selects the A4 PDF directly\n- Fixed GPSBull OTA Command Set selection (NO_VISIBLE_LISTBOX): expanded Mantine v7 Combobox/Select/Popover/Portal selectors, ignored background transition opacity: 0, added automatic ScrollArea scrolling to reach VLTD Activation, guarded against closing already-open menus on retry, and added a 4-cycle wait for Vahan's 6-digit ACTV code after E-SIM turns OK\n- Fixed 4 live-verified Vahan Upload Fitment Letter DOM mismatches: added #lbl_msg1 error/info capture, enforced exact live maxFileSize (3,848,112 bytes / ~3.67 MB), normalized lowercase .pdf filename for case-sensitive allowTypes, and targeted #uploddata1 / #uploddata1_input / PF('widget_uploddata1') directly with upload() fallback",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.10/VLTD-Automation-v1.3.10.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.10"
+  "versionCode": 18,
+  "versionName": "1.3.11",
+  "title": "VLTD Automation v1.3.11",
+  "changelog": "- Direct In-App Update (No Browser Redirect to GitHub): tapping Update Now downloads the signed APK directly inside the app with a live progress bar, verifies package name + monotonic versionCode + SHA-256 signing certificate, and launches Android's installer automatically (including auto-resuming installation immediately after enabling 'Allow from this source')\n- Includes all v1.3.10 fixes: unclipped full desktop single-page A4 (<= 80 KB) Fitment Receipt PDF & working mobile Browser Print button, GPSBull OTA Command Set ScrollArea auto-scrolling & ACTV poll wait, and all 4 live-verified Vahan upload DOM fixes",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.11/VLTD-Automation-v1.3.11.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.11"
 }

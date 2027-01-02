@@ -36,8 +36,8 @@ android {
         applicationId = "com.vltd.automation"
         minSdk = 24
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.3.10"
+        versionCode = 18
+        versionName = "1.3.11"
 
         // Keep English resources only to avoid bundling 80+ unused Material/AppCompat locales
         resourceConfigurations += listOf("en")

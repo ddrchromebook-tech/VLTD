@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private var activePortal: PortalTab = PortalTab.VAHAN
     private var currentJob: Job? = null
     private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var vahanRetryJob: Job? = null
     private var gpsBullRetryJob: Job? = null
     private var vahanAutoFillJob: Job? = null
@@ -220,6 +221,9 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     private val activePopupDestroyers = LinkedHashMap<WebView, () -> Unit>()
     private val activeDialogs = mutableSetOf<AlertDialog>()
     private var activeUpdateDialog: AlertDialog? = null
+    private var cachedDownloadedApk: File? = null
+    private var cachedDownloadedVersion: String = ""
+    private var pendingInstallAfterPermission: Boolean = false
 
     // Chunked receipt transfer buffer (accessed strictly on Main thread via runUiIfAlive)
     @Volatile
@@ -415,6 +419,16 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
     override fun onResume() {
         super.onResume()
         if (::binding.isInitialized && ::vahanWebView.isInitialized && ::gpsBullWebView.isInitialized) {
+            if (pendingInstallAfterPermission && AppUpdateChecker.canInstallPackages(this)) {
+                pendingInstallAfterPermission = false
+                val readyApk = cachedDownloadedApk
+                if (readyApk != null && readyApk.exists() && readyApk.isFile) {
+                    runCatching {
+                        AppUpdateChecker.launchApkInstaller(this, readyApk)
+                        safeDismiss(activeUpdateDialog)
+                    }
+                }
+            }
             vahanWebView.onResume()
             vahanWebView.resumeTimers()
             gpsBullWebView.onResume()
@@ -468,6 +482,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         VahanSessionKeepAliveState.isAutomationBusy = false
         currentJob?.cancel()
         updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
         vahanRetryJob?.cancel()
         gpsBullRetryJob?.cancel()
         vahanAutoFillJob?.cancel()
@@ -3833,7 +3848,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     binding.tvUpdateStatus.text = "Update v${result.info.versionName} available!"
                     binding.tvUpdateStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.vltd_success))
                     logActivity("Update available: v${result.info.versionName} (installed v${BuildConfig.VERSION_NAME})")
-                    showUpdateAvailableDialog(result.info)
+                    showUpdateAvailableDialog(result.info, token)
                 }
                 is UpdateCheckResult.UpToDate -> {
                     binding.tvUpdateStatus.text = "You are on the latest version (v${result.currentVersion})."
@@ -3889,16 +3904,17 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         }
     }
 
-    private fun showUpdateAvailableDialog(info: AppUpdateInfo) {
+    private fun showUpdateAvailableDialog(info: AppUpdateInfo, token: String) {
         if (isFinishing || isDestroyed) return
         safeDismiss(activeUpdateDialog)
         activeUpdateDialog = null
+        pendingInstallAfterPermission = false
 
-        val downloadTargetUrl = AppUpdateChecker.resolveBrowserDownloadUrl(info)
         val dlgBinding = runCatching {
             DialogUpdateAvailableBinding.inflate(layoutInflater)
         }.getOrElse { ex ->
             CrashGuard.recordHandledThrowable(applicationContext, "inflateUpdateDialog", ex)
+            val fallbackUrl = AppUpdateChecker.resolveBrowserDownloadUrl(info)
             val fallback = MaterialAlertDialogBuilder(this)
                 .setTitle(getString(R.string.dialog_update_title))
                 .setMessage(
@@ -3907,7 +3923,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                         info.changelog.trim().ifEmpty { "Bug fixes and stability updates." }
                 )
                 .setPositiveButton(getString(R.string.btn_update_now)) { _, _ ->
-                    openExternalUrl(downloadTargetUrl)
+                    openExternalUrl(fallbackUrl)
                 }
                 .setNegativeButton(getString(R.string.btn_close), null)
                 .create()
@@ -3920,7 +3936,7 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
         dlgBinding.tvUpdateDialogTitle.text = getString(R.string.dialog_update_title)
         dlgBinding.tvUpdateDialogVersions.text =
             "v${info.versionName} available (current v${BuildConfig.VERSION_NAME})"
-        dlgBinding.tvUpdateDialogSource.text = "Download verified release from ${info.source} in your browser."
+        dlgBinding.tvUpdateDialogSource.text = "Ready to download & install in-app from ${info.source}."
         dlgBinding.tvUpdateDialogNotes.text = info.changelog
             .trim()
             .ifEmpty { "Bug fixes, speed improvements, and stability updates." }
@@ -3930,17 +3946,147 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
             .setCancelable(true)
             .create()
 
+        fun launchOrRequestInstall(apkFile: File) {
+            if (!AppUpdateChecker.canInstallPackages(this@MainActivity)) {
+                pendingInstallAfterPermission = true
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                val opened = runCatching {
+                    AppUpdateChecker.openInstallPermissionSettings(this@MainActivity)
+                    true
+                }.getOrDefault(false)
+                dlgBinding.tvUpdateDialogProgress.text = if (opened) {
+                    "Enable 'Allow from this source' and press Back — installer will open automatically (APK ready)."
+                } else {
+                    "Enable 'Install unknown apps' for VLTD Automation in Android Settings, then tap Update Now."
+                }
+                return
+            }
+            pendingInstallAfterPermission = false
+            runCatching {
+                AppUpdateChecker.launchApkInstaller(this@MainActivity, apkFile)
+                safeDismiss(dialog)
+            }.onFailure { ex ->
+                cachedDownloadedApk = null
+                cachedDownloadedVersion = ""
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text = "Installer error: ${ex.message}"
+            }
+        }
+
+        fun startApkDownload(prevJob: Job?) {
+            if (info.apkDownloadUrl.isBlank() && info.apiAssetUrl.isBlank()) {
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text =
+                    "No APK asset found on this release yet. Please check again in a moment."
+                return
+            }
+
+            dlgBinding.btnUpdateNow.isEnabled = false
+            dlgBinding.btnUpdateClose.isEnabled = true
+            dlgBinding.btnUpdateClose.text = "Cancel"
+            dlgBinding.pbUpdateDownload.visibility = View.VISIBLE
+            dlgBinding.pbUpdateDownload.isIndeterminate = false
+            dlgBinding.pbUpdateDownload.progress = 0
+            dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+            dlgBinding.tvUpdateDialogProgress.text = "Starting in-app download... 0%"
+            dialog.setCancelable(false)
+
+            updateDownloadJob = lifecycleScope.launch {
+                // Wait for any cancelled prior download to release AppUpdateChecker.downloadInProgress cleanly
+                prevJob?.cancelAndJoin()
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@launch
+
+                val res = try {
+                    AppUpdateChecker.downloadUpdateApk(
+                        context = applicationContext,
+                        info = info,
+                        githubToken = token
+                    ) { pct ->
+                        runUiIfAlive {
+                            if (!dialog.isShowing) return@runUiIfAlive
+                            if (pct < 0) {
+                                dlgBinding.pbUpdateDownload.isIndeterminate = true
+                                dlgBinding.tvUpdateDialogProgress.text = "Downloading v${info.versionName}..."
+                            } else {
+                                dlgBinding.pbUpdateDownload.isIndeterminate = false
+                                dlgBinding.pbUpdateDownload.progress = pct
+                                dlgBinding.tvUpdateDialogProgress.text = "Downloading v${info.versionName}... $pct%"
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    Result.failure(ex)
+                }
+
+                if (isFinishing || isDestroyed || !dialog.isShowing) return@launch
+
+                dlgBinding.btnUpdateClose.text = getString(R.string.btn_close)
+                dlgBinding.btnUpdateClose.isEnabled = true
+                dlgBinding.btnUpdateNow.isEnabled = true
+                dlgBinding.pbUpdateDownload.isIndeterminate = false
+                dialog.setCancelable(true)
+
+                res.onSuccess { apkFile ->
+                    cachedDownloadedApk = apkFile
+                    cachedDownloadedVersion = info.versionName
+                    dlgBinding.tvUpdateDialogProgress.text = "Verified! Opening Android installer..."
+                    launchOrRequestInstall(apkFile)
+                }.onFailure { ex ->
+                    dlgBinding.tvUpdateDialogProgress.text = "Failed: ${ex.message}"
+                    logActivity("In-app update download failed: ${ex.message}")
+                }
+            }
+        }
+
         dlgBinding.btnUpdateClose.setOnClickListener {
-            safeDismiss(dialog)
+            if (updateDownloadJob?.isActive == true) {
+                updateDownloadJob?.cancel()
+                dlgBinding.btnUpdateNow.isEnabled = true
+                dlgBinding.btnUpdateClose.text = getString(R.string.btn_close)
+                dlgBinding.pbUpdateDownload.visibility = View.GONE
+                dlgBinding.tvUpdateDialogProgress.visibility = View.VISIBLE
+                dlgBinding.tvUpdateDialogProgress.text = "Download cancelled."
+                dialog.setCancelable(true)
+            } else {
+                pendingInstallAfterPermission = false
+                safeDismiss(dialog)
+            }
         }
 
         dlgBinding.btnUpdateNow.setOnClickListener {
-            openExternalUrl(downloadTargetUrl)
-            safeDismiss(dialog)
+            val prevJob = updateDownloadJob
+            if (prevJob?.isActive == true) return@setOnClickListener
+
+            // Reuse already downloaded & verified APK across install-permission roundtrip (checked off Main thread)
+            val cached = cachedDownloadedApk
+            if (cached != null && cachedDownloadedVersion == info.versionName) {
+                dlgBinding.btnUpdateNow.isEnabled = false
+                updateDownloadJob = lifecycleScope.launch {
+                    prevJob?.cancelAndJoin()
+                    val validCached = withContext(Dispatchers.IO) {
+                        cached.exists() && cached.isFile && cached.length() > 0L
+                    }
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@launch
+                    dlgBinding.btnUpdateNow.isEnabled = true
+                    if (validCached) {
+                        launchOrRequestInstall(cached)
+                    } else {
+                        cachedDownloadedApk = null
+                        cachedDownloadedVersion = ""
+                        startApkDownload(prevJob = null)
+                    }
+                }
+                return@setOnClickListener
+            }
+
+            startApkDownload(prevJob)
         }
 
         activeUpdateDialog = dialog
         trackAndShowDialog(dialog) {
+            updateDownloadJob?.cancel()
             if (activeUpdateDialog === dialog) activeUpdateDialog = null
         }
     }

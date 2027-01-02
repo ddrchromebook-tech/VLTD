@@ -1750,8 +1750,198 @@ class AutomationEngine(
     }
 
     /**
-     * Sends official VLTD Activation OTA command via https://iotportal.gpsbull.com:8443/ota/send
-     * and polls Recent Commands for a NEW row matching (imei, actvCode) with status=completed & strict OK ACK.
+     * Verifies on GPSBull Remote Access (/ota/remote) that the target IMEI device is ONLINE
+     * and Live Console reports OK/live. If the device is not online yet, displays a live
+     * waiting message in the bottom status strip and automatically retries Disconnect -> Connect
+     * until online (or user stops / timeout).
+     */
+    private suspend fun waitForDeviceOnlineInRemoteAccess(
+        cleanImei: String,
+        phaseLabel: String,
+        maxWaitMs: Long = MAX_REMOTE_ONLINE_WAIT_MS
+    ): Boolean {
+        listener.onSwitchPortal(PortalTab.GPSBULL)
+        val masked = UrlValidator.maskIdentifier(cleanImei)
+        val remoteTargetUrl = "${VahanConstants.GPSBULL_OTA_REMOTE_URL}?imei=$cleanImei"
+
+        listener.onStatus(
+            "OTA ($phaseLabel): Opening Remote Access for $masked...",
+            BannerSeverity.RUNNING,
+            isRunning = true
+        )
+        val nav = navigateAndWait(gpsBullWebView, PortalTab.GPSBULL, remoteTargetUrl)
+        if (nav is NavResult.Error) {
+            listener.onStatus("Failed to load GPSBull Remote Access: ${nav.reason}", BannerSeverity.ERROR, false)
+            return false
+        }
+
+        var st = waitForGpsBullRemoteReady(8_000L)
+        var hasRemotePanel = st?.optBoolean("hasRemotePanel") == true
+        var hasLoginForm = st?.optBoolean("hasLoginForm") == true
+        val jwtExpired = st?.optBoolean("jwtExpired") == true
+
+        if (jwtExpired && UrlValidator.isTrustedGpsBullLoginOrigin(st?.optNonNullString("url"))) {
+            listener.onStatus("GPSBull session expired — refreshing login...", BannerSeverity.RUNNING, true)
+            evalJs(gpsBullWebView, AutomationScripts.gpsBullClearExpiredJwtJs())
+            val retryNav = navigateAndWait(gpsBullWebView, PortalTab.GPSBULL, remoteTargetUrl)
+            if (retryNav is NavResult.Error) {
+                listener.onStatus("Failed to refresh GPSBull login: ${retryNav.reason}", BannerSeverity.ERROR, false)
+                return false
+            }
+            st = waitForGpsBullRemoteReady(8_000L)
+            hasRemotePanel = st?.optBoolean("hasRemotePanel") == true
+            hasLoginForm = st?.optBoolean("hasLoginForm") == true
+        }
+
+        if (!hasRemotePanel && hasLoginForm) {
+            val loginOk = performGpsBullAutoLogin(targetUrl = remoteTargetUrl, expectRemotePanel = true)
+            if (!loginOk) return false
+            hasRemotePanel = true
+        }
+
+        if (!hasRemotePanel) {
+            if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
+            listener.onStatus(
+                "GPSBull Remote Access panel did not load. Please check login/network in Browser tab.",
+                BannerSeverity.WARNING,
+                isRunning = false
+            )
+            return false
+        }
+
+        evalJs(gpsBullWebView, AutomationScripts.installGpsBullBackgroundRafFixJs())
+
+        val overallStartMs = System.currentTimeMillis()
+        val overallDeadline = overallStartMs + maxWaitMs
+        var probeCycle = 0
+
+        try {
+            while (System.currentTimeMillis() < overallDeadline) {
+                currentCoroutineContext().ensureActive()
+                probeCycle++
+                val waitPrefix = if (probeCycle == 1) {
+                    "OTA ($phaseLabel): Waiting for device $masked to come online in Remote Access / Live Console..."
+                } else {
+                    "OTA ($phaseLabel): Device $masked offline — waiting & retrying Remote Access (cycle #$probeCycle)..."
+                }
+                listener.onStatus(waitPrefix, BannerSeverity.RUNNING, isRunning = true)
+
+                // Fill IMEI & click Connect (with short settle for React state / search result row)
+                var connectedStart = false
+                val connectDeadline = System.currentTimeMillis() + 6_000L
+                while (System.currentTimeMillis() < connectDeadline) {
+                    currentCoroutineContext().ensureActive()
+                    val connRes = evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteFillImeiAndConnectJs(cleanImei))
+                    when (connRes) {
+                        "CLICKED_CONNECT", "ALREADY_CONNECTED" -> {
+                            connectedStart = true
+                            break
+                        }
+                        "DISCONNECTED_OTHER" -> delay(450)
+                        "SELECTED_DEVICE", "CONNECT_DISABLED", "NO_CONNECT_BTN", "NO_IMEI_INPUT" -> delay(300)
+                        else -> delay(300)
+                    }
+                }
+                if (!connectedStart) {
+                    listener.onStatus(
+                        "OTA ($phaseLabel): Remote Access Connect button not ready for $masked — retrying...",
+                        BannerSeverity.RUNNING,
+                        isRunning = true
+                    )
+                    delay(1_500L)
+                    continue
+                }
+
+                // Poll SignalR live probe & Live Console (GPSBull sends up to 6x GETLIVE every 5s = ~35s)
+                val probeStartMs = System.currentTimeMillis()
+                val probeDeadline = minOf(overallDeadline, probeStartMs + 42_000L)
+                while (System.currentTimeMillis() < probeDeadline) {
+                    currentCoroutineContext().ensureActive()
+                    delay(1_500L)
+                    val readRaw = evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteReadStatusJs(cleanImei))
+                    val readObj = runCatching { JSONObject(readRaw) }.getOrNull() ?: continue
+
+                    if (readObj.optBoolean("hasLoginForm") || readObj.optBoolean("jwtExpired")) {
+                        if (prefs.autoCollapsePanel) listener.onCollapsePanel(true)
+                        listener.onStatus(
+                            "GPSBull session expired during Remote Access check! Please sign in and retry.",
+                            BannerSeverity.WARNING,
+                            isRunning = false
+                        )
+                        return false
+                    }
+
+                    if (readObj.optBoolean("isNotAllowed")) {
+                        val detail = readObj.optNonNullString("statusDetail")
+                            .ifBlank { readObj.optNonNullString("errorAlert") }
+                            .ifBlank { "Device is not allocated to this GPSBull account." }
+                        listener.onStatus("GPSBull Remote Access denied: $detail", BannerSeverity.ERROR, false)
+                        return false
+                    }
+
+                    if (readObj.optBoolean("onlineAndOk")) {
+                        listener.onStatus(
+                            "OTA ($phaseLabel): Device $masked ONLINE & Live Console OK!",
+                            BannerSeverity.RUNNING,
+                            isRunning = true
+                        )
+                        evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteDisconnectJs())
+                        delay(350)
+                        return true
+                    }
+
+                    val isOfflineErr = readObj.optBoolean("isOfflineError")
+                    val isProbing = readObj.optBoolean("isProbing")
+                    val hasDisconnect = readObj.optBoolean("hasDisconnectBtn")
+                    val probeElapsedSec = ((System.currentTimeMillis() - probeStartMs) / 1_000L).coerceAtLeast(1L)
+                    val totalElapsedSec = ((System.currentTimeMillis() - overallStartMs) / 1_000L).coerceAtLeast(1L)
+
+                    if (isOfflineErr || (!isProbing && !hasDisconnect && probeElapsedSec >= 6L)) {
+                        listener.onStatus(
+                            "OTA ($phaseLabel): Device $masked not online yet (${totalElapsedSec}s) — waiting & retrying Remote Access...",
+                            BannerSeverity.RUNNING,
+                            isRunning = true
+                        )
+                        evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteDisconnectJs())
+                        delay(2_500L)
+                        break
+                    }
+
+                    listener.onStatus(
+                        "OTA ($phaseLabel): Waiting for device $masked to come online in Live Console (${totalElapsedSec}s, cycle #$probeCycle)...",
+                        BannerSeverity.RUNNING,
+                        isRunning = true
+                    )
+                }
+
+                // If probe timed out cleanly before overall deadline, reset SignalR session and retry
+                if (System.currentTimeMillis() < overallDeadline) {
+                    evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteDisconnectJs())
+                    delay(1_000L)
+                }
+            }
+
+            evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteDisconnectJs())
+            listener.onStatus(
+                "OTA ($phaseLabel): Device $masked did not come online in Remote Access after ${maxWaitMs / 60_000} min. Check device power/SIM and retry.",
+                BannerSeverity.WARNING,
+                isRunning = false
+            )
+            return false
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                evalJs(gpsBullWebView, AutomationScripts.gpsBullRemoteDisconnectJs(), timeoutMs = 2_000L)
+            }
+            throw ce
+        }
+    }
+
+    /**
+     * Sends official VLTD Activation OTA command via https://iotportal.gpsbull.com:8443/ota:
+     * 1) Pre-ACTV: verifies device is ONLINE & Live Console OK in Remote Access (/ota/remote)
+     * 2) Sends VLTD Activation ACTV command on /ota/send
+     * 3) Post-ACTV: verifies device comes ONLINE & Live Console OK in Remote Access (/ota/remote)
+     * 4) Confirms NEW ACTV row completed with OK in Recent Commands (/ota/send)
      */
     suspend fun sendOtaVltdActivation(
         imei: String,
@@ -1768,6 +1958,13 @@ class AutomationEngine(
             )
             return false
         }
+
+        // Step 0 (Pre-ACTV): Verify device is ONLINE & Live Console shows OK in Remote Access before sending ACTV
+        val preOnlineOk = waitForDeviceOnlineInRemoteAccess(
+            cleanImei = cleanImei,
+            phaseLabel = "Pre-ACTV"
+        )
+        if (!preOnlineOk) return false
 
         listener.onSwitchPortal(PortalTab.GPSBULL)
         val otaState = prefs.otaState // Default: "Gujrat"
@@ -1850,7 +2047,7 @@ class AutomationEngine(
         }
 
         // Step 1: Fill IMEI & open Command Set (polls up to 8s for async command-set load & mobile button render)
-        listener.onStatus("OTA 1/4 Setting IMEI & VLTD Activation...", BannerSeverity.RUNNING, true)
+        listener.onStatus("OTA 2/5 Setting IMEI & VLTD Activation...", BannerSeverity.RUNNING, true)
         var step1 = "NO_CMD_SET"
         val cmdDeadline = System.currentTimeMillis() + 8_000L
         while (System.currentTimeMillis() < cmdDeadline) {
@@ -1867,6 +2064,7 @@ class AutomationEngine(
             return false
         }
         if (step1 == "OPENED_CMD_SET") {
+            delay(300) // Settle cleanly for mobile modal mount & 450ms Td click-guard
             var pickCmd = waitAndClickGpsBullOption(
                 optionValue = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_VALUE,
                 optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL,
@@ -1879,7 +2077,7 @@ class AutomationEngine(
                 if (retryOpen == "ALREADY_VLTD_ACTIVATION") {
                     pickCmd = "ALREADY_SELECTED"
                 } else if (retryOpen == "OPENED_CMD_SET") {
-                    delay(250)
+                    delay(300)
                     pickCmd = waitAndClickGpsBullOption(
                         optionValue = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_VALUE,
                         optionText = VahanConstants.GPSBULL_CMD_SET_VLTD_ACTIVATION_LABEL,
@@ -1894,7 +2092,7 @@ class AutomationEngine(
         }
 
         // Step 2: Wait for State control & select State = Gujrat (with Gujarat tolerance)
-        listener.onStatus("OTA 2/4 Selecting State: $otaState...", BannerSeverity.RUNNING, true)
+        listener.onStatus("OTA 3/5 Selecting State: $otaState & ACTV code...", BannerSeverity.RUNNING, true)
         var openState = "NO_STATE_INPUT"
         val stateDeadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < stateDeadline) {
@@ -1908,6 +2106,7 @@ class AutomationEngine(
             return false
         }
         if (openState == "OPENED_STATE") {
+            delay(300)
             var pickState = waitAndClickGpsBullOption(
                 optionValue = otaState,
                 optionText = otaState,
@@ -1920,7 +2119,7 @@ class AutomationEngine(
                 if (retryState == "ALREADY_SELECTED") {
                     pickState = "ALREADY_SELECTED"
                 } else if (retryState == "OPENED_STATE") {
-                    delay(250)
+                    delay(300)
                     pickState = waitAndClickGpsBullOption(
                         optionValue = otaState,
                         optionText = otaState,
@@ -1936,7 +2135,6 @@ class AutomationEngine(
         }
 
         // Step 3: Fill 6-digit Unique Code & poll React 18 committed state for Send to 1 device enabled
-        listener.onStatus("OTA 3/4 Entering ACTV code $cleanCode & verifying...", BannerSeverity.RUNNING, true)
         var codeFillRes = "NO_CODE_INPUT"
         val codeDeadline = System.currentTimeMillis() + 4_000L
         while (System.currentTimeMillis() < codeDeadline) {
@@ -1981,26 +2179,43 @@ class AutomationEngine(
             listener.onStatus("Could not click Send to Device ($sendRes).", BannerSeverity.ERROR, false)
             return false
         }
+        listener.onStatus("OTA 3/5 ACTV command sent! Checking Post-ACTV device online status...", BannerSeverity.RUNNING, true)
+        delay(1_500L)
 
-        // On mobile segmented view, switch to Recent tab after send queues so new command cards render
-        if (isMobileSegmented) {
-            delay(1_200L)
+        // Step 4 (Post-ACTV): Verify device comes ONLINE & Live Console shows OK in Remote Access after sending ACTV
+        val postOnlineOk = waitForDeviceOnlineInRemoteAccess(
+            cleanImei = cleanImei,
+            phaseLabel = "Post-ACTV"
+        )
+        if (!postOnlineOk) return false
+
+        // Step 5: Return to /ota/send and confirm NEW ACTV row completed with OK in Recent Commands
+        listener.onStatus("OTA 5/5 Verifying ACTV command OK in Recent Commands...", BannerSeverity.RUNNING, true)
+        val backNav = navigateAndWait(gpsBullWebView, PortalTab.GPSBULL, VahanConstants.GPSBULL_OTA_SEND_URL)
+        if (backNav is NavResult.Error) {
+            listener.onStatus("Failed to reopen GPSBull Recent Commands: ${backNav.reason}", BannerSeverity.ERROR, false)
+            return false
+        }
+        val postSendState = waitForGpsBullReady(8_000L)
+        evalJs(gpsBullWebView, AutomationScripts.installGpsBullBackgroundRafFixJs())
+        val postMobileSegmented = postSendState?.optBoolean("isMobileSegmented") == true
+        if (postMobileSegmented) {
             evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("recent"))
+            delay(500)
         }
 
-        // Step 4: Poll Recent Commands for a NEW row/card matching (imei, code6) until completed & OK (up to 90s)
         val pollMs = prefs.pollIntervalSeconds.coerceAtLeast(3) * 1000L
-        val deadline = System.currentTimeMillis() + 90_000L
+        val deadline = System.currentTimeMillis() + 60_000L
         var attempt = 0
         while (System.currentTimeMillis() < deadline) {
             currentCoroutineContext().ensureActive()
             attempt++
             listener.onStatus(
-                "OTA 4/4 Waiting for device ACK 'OK' in Recent Commands (check #$attempt)...",
+                "OTA 5/5 Confirming ACTV ACK 'OK' in Recent Commands (check #$attempt)...",
                 BannerSeverity.RUNNING,
                 isRunning = true
             )
-            delay(if (attempt == 1) 2_500L else pollMs)
+            delay(if (attempt == 1) 1_000L else pollMs)
 
             // Detect mid-session JWT expiry / login redirect / Mantine error alert early
             val stateRaw = evalJs(gpsBullWebView, AutomationScripts.checkGpsBullStateJs())
@@ -2020,11 +2235,11 @@ class AutomationEngine(
                 return false
             }
 
-            if (isMobileSegmented) {
+            if (postMobileSegmented) {
                 evalJs(gpsBullWebView, AutomationScripts.gpsBullSelectTabJs("recent"))
             }
             evalJs(gpsBullWebView, AutomationScripts.gpsBullClickRefreshRecentJs())
-            delay(1_200L)
+            delay(1_000L)
 
             val recentRaw = evalJs(
                 gpsBullWebView,
@@ -2037,7 +2252,7 @@ class AutomationEngine(
                 if (recent.optBoolean("isOk")) {
                     if (!keepRunning) {
                         listener.onStatus(
-                            "GPSBull OTA completed with OK! Activation SMS sent.",
+                            "GPSBull OTA completed with OK! Device verified online in Remote Access & Live Console.",
                             BannerSeverity.SUCCESS,
                             isRunning = false
                         )
@@ -2056,11 +2271,27 @@ class AutomationEngine(
         }
 
         listener.onStatus(
-            "OTA sent, still waiting for new OK row after 90s. Check Recent Commands manually.",
+            "Device came online in Remote Access, still waiting for ACTV OK row after 60s. Check Recent Commands.",
             BannerSeverity.WARNING,
             isRunning = false
         )
         return false
+    }
+
+    private suspend fun waitForGpsBullRemoteReady(maxWaitMs: Long): JSONObject? {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var last: JSONObject? = null
+        while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
+            val raw = evalJs(gpsBullWebView, AutomationScripts.checkGpsBullRemoteStateJs())
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            last = obj
+            if (obj?.optBoolean("hasRemotePanel") == true || obj?.optBoolean("hasLoginForm") == true) {
+                return obj
+            }
+            delay(350)
+        }
+        return last
     }
 
     private suspend fun waitForGpsBullReady(maxWaitMs: Long): JSONObject? {
@@ -2079,7 +2310,10 @@ class AutomationEngine(
         return last
     }
 
-    private suspend fun performGpsBullAutoLogin(): Boolean {
+    private suspend fun performGpsBullAutoLogin(
+        targetUrl: String = VahanConstants.GPSBULL_OTA_SEND_URL,
+        expectRemotePanel: Boolean = false
+    ): Boolean {
         val pageUrl = currentUrl(gpsBullWebView)
         if (!UrlValidator.isTrustedGpsBullLoginOrigin(pageUrl)) {
             listener.onStatus(
@@ -2114,16 +2348,26 @@ class AutomationEngine(
             return false
         }
 
-        // Poll up to 10s for SPA login completion (JWT saved or send panel mounted or error alert)
+        // Poll up to 10s for SPA login completion (JWT saved or target panel mounted or error alert)
         val loginDeadline = System.currentTimeMillis() + 10_000L
         while (System.currentTimeMillis() < loginDeadline) {
             currentCoroutineContext().ensureActive()
             delay(400)
+            val checkScript = if (expectRemotePanel) {
+                AutomationScripts.checkGpsBullRemoteStateJs()
+            } else {
+                AutomationScripts.checkGpsBullStateJs()
+            }
             val st = runCatching {
-                JSONObject(evalJs(gpsBullWebView, AutomationScripts.checkGpsBullStateJs()))
+                JSONObject(evalJs(gpsBullWebView, checkScript))
             }.getOrNull() ?: continue
 
-            if (st.optBoolean("hasSendPanel") && !st.optBoolean("jwtExpired")) {
+            val panelReady = if (expectRemotePanel) {
+                st.optBoolean("hasRemotePanel")
+            } else {
+                st.optBoolean("hasSendPanel")
+            }
+            if (panelReady && !st.optBoolean("jwtExpired")) {
                 return true
             }
             val err = st.optNonNullString("errorAlert")
@@ -2131,15 +2375,24 @@ class AutomationEngine(
                 listener.onStatus("GPSBull login failed: $err", BannerSeverity.ERROR, false)
                 return false
             }
-            // Logged in on another route (e.g. /ota workspace) -> navigate cleanly to /ota/send
+            // Logged in on another route (e.g. /ota workspace) -> navigate cleanly to targetUrl
             if (st.optBoolean("hasJwt") && !st.optBoolean("jwtExpired") && !st.optBoolean("hasLoginForm")) {
-                val nav = navigateAndWait(gpsBullWebView, PortalTab.GPSBULL, VahanConstants.GPSBULL_OTA_SEND_URL)
+                val nav = navigateAndWait(gpsBullWebView, PortalTab.GPSBULL, targetUrl)
                 if (nav is NavResult.Error) {
-                    listener.onStatus("Could not open /ota/send after login: ${nav.reason}", BannerSeverity.ERROR, false)
+                    listener.onStatus("Could not open GPSBull OTA after login: ${nav.reason}", BannerSeverity.ERROR, false)
                     return false
                 }
-                val after = waitForGpsBullReady(6_000L)
-                if (after?.optBoolean("hasSendPanel") == true) return true
+                val after = if (expectRemotePanel) {
+                    waitForGpsBullRemoteReady(6_000L)
+                } else {
+                    waitForGpsBullReady(6_000L)
+                }
+                val afterReady = if (expectRemotePanel) {
+                    after?.optBoolean("hasRemotePanel") == true
+                } else {
+                    after?.optBoolean("hasSendPanel") == true
+                }
+                if (afterReady) return true
             }
         }
 
@@ -3030,6 +3283,7 @@ class AutomationEngine(
         internal const val MAX_AJAX_STEP_ATTEMPTS = 3
         internal const val MAX_ESIM_WAIT_MS = 20 * 60 * 1000L
         internal const val MAX_SEVEN_GREEN_WAIT_MS = 25 * 60 * 1000L
+        internal const val MAX_REMOTE_ONLINE_WAIT_MS = 5 * 60 * 1000L
         internal const val SIM_STEP_DELAY_MS = VltdTcpEndpoint.DEFAULT_STEP_DELAY_MS
         internal const val MAX_SIM_CONSECUTIVE_FAIL_CYCLES = 3
         internal const val MAX_CHUNKED_UPLOAD_BYTES = 10L * 1024L * 1024L

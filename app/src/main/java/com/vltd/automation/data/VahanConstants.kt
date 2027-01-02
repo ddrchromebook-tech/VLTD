@@ -23,6 +23,7 @@ object VahanConstants {
     // GPSBull OTA Portal URLs
     const val GPSBULL_ORIGIN = "https://iotportal.gpsbull.com:8443"
     const val GPSBULL_OTA_SEND_URL = "$GPSBULL_ORIGIN/ota/send"
+    const val GPSBULL_OTA_REMOTE_URL = "$GPSBULL_ORIGIN/ota/remote"
     const val GPSBULL_OTA_WORKSPACE_URL = "$GPSBULL_ORIGIN/ota"
 
     // Localhost AIS-140 VLTD Dual-Port TCP Simulator Defaults

@@ -76,6 +76,10 @@ class AutomationScriptsTest {
             AutomationScripts.gpsBullClickRefreshRecentJs(),
             AutomationScripts.gpsBullSnapshotRecentCommandsJs("860000000000001", "123456"),
             AutomationScripts.gpsBullReadNewRecentCommandStatusJs("860000000000001", "123456", "{\"matchCount\":0,\"whenKeys\":[]}"),
+            AutomationScripts.checkGpsBullRemoteStateJs(),
+            AutomationScripts.gpsBullRemoteFillImeiAndConnectJs("860000000000001"),
+            AutomationScripts.gpsBullRemoteReadStatusJs("860000000000001"),
+            AutomationScripts.gpsBullRemoteDisconnectJs(),
             AutomationScripts.installReceiptInterceptorJs(),
             AutomationScripts.checkPrintableReceiptPageJs(),
             AutomationScripts.toggleReceiptPrintCssJs(hideChrome = true),
@@ -161,6 +165,18 @@ class AutomationScriptsTest {
         val stateSel = AutomationScripts.gpsBullOpenStateSelectJs("Gujrat", "Gujarat")
         assertTrue(stateSel.contains("aria-haspopup=\"dialog\""))
         assertTrue(stateSel.contains("alreadyExpanded"))
+
+        val remoteState = AutomationScripts.checkGpsBullRemoteStateJs()
+        assertTrue("Must detect Remote Access Find a device input & SignalR/Live Console copy", remoteState.contains("IMEI, UID") && remoteState.contains("hasRemotePanel"))
+
+        val remoteConnect = AutomationScripts.gpsBullRemoteFillImeiAndConnectJs("866192079458343")
+        assertTrue("Must fill Find a device input and click Connect", remoteConnect.contains("find a device") && remoteConnect.contains("CLICKED_CONNECT") && remoteConnect.contains("ALREADY_CONNECTED"))
+
+        val remoteRead = AutomationScripts.gpsBullRemoteReadStatusJs("866192079458343")
+        assertTrue("Must inspect Live Console badge, ← OK lines, and offline probe text", remoteRead.contains("onlineAndOk") && remoteRead.contains("consoleBadge") && remoteRead.contains("appears offline") && remoteRead.contains("device\\s+is\\s+live"))
+
+        val remoteDisconnect = AutomationScripts.gpsBullRemoteDisconnectJs()
+        assertTrue("Must cleanly click Disconnect on /ota/remote", remoteDisconnect.contains("CLICKED_DISCONNECT"))
 
         val hook = AutomationScripts.installVahanResilienceHookJs()
         assertTrue("Must inject OTP dialog mobile-fit CSS", hook.contains("vltd-mobile-fit"))

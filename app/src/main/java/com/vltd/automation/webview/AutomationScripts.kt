@@ -2683,6 +2683,327 @@ object AutomationScripts {
         })();
     """.trimIndent()
 
+    /**
+     * Checks whether GPSBull Remote Access (/ota/remote) is mounted, login is required,
+     * or JWT has expired.
+     */
+    fun checkGpsBullRemoteStateJs(): String = """
+        (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var hasJwt = false;
+            var jwtExpired = false;
+            try {
+                var rawJwt = localStorage.getItem('gpsbull_jwt');
+                hasJwt = !!rawJwt;
+                if (rawJwt && rawJwt.split('.').length >= 2) {
+                    var payloadB64 = rawJwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                    while (payloadB64.length % 4 !== 0) payloadB64 += '=';
+                    var payload = JSON.parse(atob(payloadB64));
+                    if (payload && typeof payload.exp === 'number') {
+                        jwtExpired = (payload.exp * 1000) <= (Date.now() + 30000);
+                    }
+                }
+            } catch (e) {}
+
+            var findInput = document.querySelector('input[placeholder*="IMEI, UID" i], input[placeholder*="IMEI" i]');
+            var hasActionBtn = Array.from(document.querySelectorAll('button')).some(function(b) {
+                if (!isVis(b)) return false;
+                var t = (b.innerText || b.textContent || '').trim().toLowerCase();
+                return t === 'connect' || t === 'disconnect';
+            });
+            var bodyTxt = (document.body ? (document.body.innerText || document.body.textContent || '') : '');
+            var hasRemoteCopy = /signalr|live console|find a device/i.test(bodyTxt);
+            var passInput = document.querySelector('input[type="password"]');
+            var errorAlert = '';
+            var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
+            for (var i = 0; i < alerts.length; i++) {
+                if (!isVis(alerts[i])) continue;
+                var txt = (alerts[i].innerText || alerts[i].textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt && /unauthori|expired|invalid|failed|error|denied|forbidden|not allowed/i.test(txt)) {
+                    errorAlert = txt;
+                    break;
+                }
+            }
+
+            return JSON.stringify({
+                hasJwt: hasJwt,
+                jwtExpired: jwtExpired,
+                hasRemotePanel: isVis(findInput) || (hasActionBtn && hasRemoteCopy),
+                hasLoginForm: isVis(passInput),
+                errorAlert: errorAlert,
+                origin: window.location.origin || '',
+                url: window.location.href || ''
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Fills the 15-digit IMEI into GPSBull Remote Access ("Find a device" / "IMEI, UID or dealer…")
+     * and clicks Connect to start the live SignalR GETLIVE probe & Live Console stream.
+     * Works identically on desktop (>= 768px) and mobile (< 768px PhoneActionBar).
+     */
+    fun gpsBullRemoteFillImeiAndConnectJs(imei: String): String = """
+        (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var targetImei = ${q(imei.trim())};
+            var allBtns = Array.from(document.querySelectorAll('button'));
+            var disconnectBtn = allBtns.find(function(b) {
+                return isVis(b) && (b.innerText || b.textContent || '').trim().toLowerCase() === 'disconnect';
+            });
+            if (disconnectBtn) {
+                var pageTxt = (document.body ? (document.body.innerText || document.body.textContent || '') : '');
+                if (pageTxt.indexOf(targetImei) !== -1) {
+                    return 'ALREADY_CONNECTED';
+                }
+                if (!disconnectBtn.disabled) {
+                    disconnectBtn.click();
+                    return 'DISCONNECTED_OTHER';
+                }
+            }
+
+            var input = document.querySelector('input[placeholder*="IMEI, UID" i], input[placeholder*="IMEI" i]');
+            if (!input || !isVis(input)) {
+                var labels = document.querySelectorAll('label, .mantine-InputWrapper-label');
+                for (var i = 0; i < labels.length; i++) {
+                    var ltxt = (labels[i].innerText || labels[i].textContent || '').trim().toLowerCase();
+                    if (ltxt.indexOf('find a device') === -1) continue;
+                    var htmlFor = labels[i].htmlFor || labels[i].getAttribute('for');
+                    if (htmlFor) {
+                        var byFor = document.getElementById(htmlFor);
+                        if (byFor && isVis(byFor)) { input = byFor; break; }
+                    }
+                    var wrap = labels[i].closest ? labels[i].closest('.mantine-InputWrapper-root, div') : labels[i].parentElement;
+                    if (wrap) {
+                        var cand = wrap.querySelector('input');
+                        if (cand && isVis(cand)) { input = cand; break; }
+                    }
+                }
+            }
+            if (!input || !isVis(input)) return 'NO_IMEI_INPUT';
+            if (input.disabled) return 'ALREADY_CONNECTED';
+
+            if ((input.value || '').trim() !== targetImei) {
+                var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                nativeSetter.call(input, targetImei);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+
+            var connectBtn = Array.from(document.querySelectorAll('button')).find(function(b) {
+                return isVis(b) && (b.innerText || b.textContent || '').trim().toLowerCase() === 'connect';
+            });
+            if (!connectBtn) return 'NO_CONNECT_BTN';
+            if (connectBtn.disabled) {
+                // If Connect waits for a search row selection, click matching device row if present
+                var rows = document.querySelectorAll('button.mantine-UnstyledButton-root');
+                for (var r = 0; r < rows.length; r++) {
+                    if (!isVis(rows[r]) || rows[r].disabled) continue;
+                    var rt = (rows[r].innerText || rows[r].textContent || '');
+                    if (rt.indexOf(targetImei) !== -1) {
+                        rows[r].click();
+                        return 'SELECTED_DEVICE';
+                    }
+                }
+                return 'CONNECT_DISABLED';
+            }
+
+            try {
+                connectBtn.scrollIntoView({ behavior: 'auto', block: 'center' });
+            } catch (e1) {
+                try { connectBtn.scrollIntoView(false); } catch (e2) {}
+            }
+            connectBtn.click();
+            return 'CLICKED_CONNECT';
+        })();
+    """.trimIndent()
+
+    /**
+     * Reads live device connection status & Live Console OK state on GPSBull /ota/remote.
+     * Detects:
+     * - SignalR indicator ("Connected — device live" vs "Connecting…" / "Probing device" vs "appears offline")
+     * - Live Console header dot badge ("live" | "connecting" | "reconnecting" | "error" | "idle")
+     * - Live Console log lines ("← OK", "Device is live — console ready.", raw OK reply, or "← ERR")
+     */
+    fun gpsBullRemoteReadStatusJs(imei: String): String = """
+        (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var targetImei = ${q(imei.trim())};
+            var jwtExpired = false;
+            try {
+                var rawJwt = localStorage.getItem('gpsbull_jwt');
+                if (rawJwt && rawJwt.split('.').length >= 2) {
+                    var payloadB64 = rawJwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                    while (payloadB64.length % 4 !== 0) payloadB64 += '=';
+                    var payload = JSON.parse(atob(payloadB64));
+                    if (payload && typeof payload.exp === 'number') {
+                        jwtExpired = (payload.exp * 1000) <= (Date.now() + 30000);
+                    }
+                }
+            } catch (e) {}
+
+            var hasLoginForm = isVis(document.querySelector('input[type="password"]'));
+            var bodyTxt = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ').trim();
+            var bodyLower = bodyTxt.toLowerCase();
+
+            var consoleBadge = '';
+            var badges = document.querySelectorAll('.mantine-Badge-root[data-variant="dot"] .mantine-Badge-label, .mantine-Badge-root[data-variant="dot"]');
+            for (var b = 0; b < badges.length; b++) {
+                if (!isVis(badges[b])) continue;
+                var bt = (badges[b].innerText || badges[b].textContent || '').trim().toLowerCase();
+                if (bt === 'live' || bt === 'connecting' || bt === 'reconnecting' || bt === 'error' || bt === 'idle') {
+                    consoleBadge = bt;
+                    break;
+                }
+            }
+
+            var consoleMatchesImei = false;
+            var allPs = document.querySelectorAll('p, div');
+            for (var p = 0; p < allPs.length; p++) {
+                var pt = (allPs[p].innerText || allPs[p].textContent || '').trim();
+                if (pt.length <= 64 && /live\s*console/i.test(pt) && pt.indexOf(targetImei) !== -1) {
+                    consoleMatchesImei = true;
+                    break;
+                }
+            }
+
+            // Scan Live Console log entries (← OK, "Device is live — console ready.", reply OK, ← ERR)
+            var hasConsoleOk = false;
+            var hasConsoleErr = false;
+            var lastLogLine = '';
+            var badAckRe = /\b(NOT\s*OK|NOK|NACK|FAIL(?:ED)?|ERROR|ERR|INVALID|DENIED|TIMEOUT)\b/i;
+            var logContainers = document.querySelectorAll('.mantine-ScrollArea-viewport, div[style*="0f172a"], div[style*="rgb(15, 23, 42)"]');
+            for (var lc = 0; lc < logContainers.length; lc++) {
+                var cont = logContainers[lc];
+                var bg = '';
+                try { bg = window.getComputedStyle(cont).backgroundColor || ''; } catch (ignore) {}
+                var parentBg = '';
+                try { parentBg = cont.parentElement ? (window.getComputedStyle(cont.parentElement).backgroundColor || '') : ''; } catch (ignore) {}
+                var isDarkConsole = bg.indexOf('15, 23, 42') !== -1 || parentBg.indexOf('15, 23, 42') !== -1 ||
+                    (cont.getAttribute('style') || '').indexOf('0f172a') !== -1;
+                if (!isDarkConsole) continue;
+                var rows = cont.querySelectorAll('div[style*="flex"], div');
+                for (var r = 0; r < rows.length; r++) {
+                    var spans = rows[r].querySelectorAll(':scope > span');
+                    if (spans.length < 2) continue;
+                    var msg = (spans[spans.length - 1].innerText || spans[spans.length - 1].textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!msg) continue;
+                    lastLogLine = msg;
+                    if (/\u2190\s*ok\b/i.test(msg) || /device\s+is\s+live/i.test(msg) ||
+                        (/\bok\b/i.test(msg) && !badAckRe.test(msg) && msg.indexOf('\u2192') !== 0)) {
+                        hasConsoleOk = true;
+                    }
+                    if (/\u2190\s*err\b/i.test(msg)) {
+                        hasConsoleErr = true;
+                    }
+                }
+            }
+            if (!hasConsoleOk && (/\u2190\s*ok\b/i.test(bodyTxt) || /device\s+is\s+live\s*[\u2014\-]\s*console\s+ready/i.test(bodyLower))) {
+                hasConsoleOk = true;
+            }
+
+            var isNotAllowed = /not allowed|allocated\s*\/\s*sold to you|forbidden/i.test(bodyLower);
+            var isConnectedLive = /connected\s*[\u2014\-]\s*device\s+live/i.test(bodyLower) || consoleBadge === 'live';
+            var isOfflineError = !isNotAllowed && (
+                /did not answer the live probe|appears offline|connection closed|session ended by server/i.test(bodyLower) ||
+                consoleBadge === 'error'
+            );
+            var isProbing = !isConnectedLive && !isOfflineError && !isNotAllowed && (
+                consoleBadge === 'connecting' ||
+                consoleBadge === 'reconnecting' ||
+                /connecting to server|probing device|joining device channel|sending getlive probe|reconnecting/i.test(bodyLower)
+            );
+
+            var allBtns = Array.from(document.querySelectorAll('button'));
+            var hasDisconnectBtn = allBtns.some(function(b) {
+                return isVis(b) && (b.innerText || b.textContent || '').trim().toLowerCase() === 'disconnect';
+            });
+            var hasConnectBtn = allBtns.some(function(b) {
+                return isVis(b) && (b.innerText || b.textContent || '').trim().toLowerCase() === 'connect';
+            });
+
+            var errorAlert = '';
+            var alerts = document.querySelectorAll('[role="alert"], .mantine-Notification-root, .mantine-Alert-root');
+            for (var a = 0; a < alerts.length; a++) {
+                if (!isVis(alerts[a])) continue;
+                var at = (alerts[a].innerText || alerts[a].textContent || '').replace(/\s+/g, ' ').trim();
+                if (at && /unauthori|expired|invalid|failed|error|denied|forbidden|not allowed/i.test(at)) {
+                    errorAlert = at;
+                    break;
+                }
+            }
+
+            var statusDetail = '';
+            var mStatus = bodyTxt.match(/(?:Connected\s*[\u2014\-]\s*device\s+live|Device did not answer[^.]+\.|Not allowed[^.]+\.|Probing device[^.]*|Connecting to server[^.]*|Connection closed\.|Not connected)/i);
+            if (mStatus && mStatus[0]) statusDetail = mStatus[0].trim();
+
+            var onlineAndOk = !hasLoginForm && !jwtExpired && !isNotAllowed && !isOfflineError &&
+                ((isConnectedLive && (hasConsoleOk || !hasConsoleErr)) || (consoleBadge === 'live' && hasConsoleOk));
+
+            return JSON.stringify({
+                onlineAndOk: onlineAndOk,
+                isConnectedLive: isConnectedLive,
+                hasConsoleOk: hasConsoleOk,
+                hasConsoleErr: hasConsoleErr,
+                isProbing: isProbing,
+                isOfflineError: isOfflineError,
+                isNotAllowed: isNotAllowed,
+                consoleBadge: consoleBadge,
+                consoleMatchesImei: consoleMatchesImei,
+                hasDisconnectBtn: hasDisconnectBtn,
+                hasConnectBtn: hasConnectBtn,
+                statusDetail: statusDetail,
+                lastLogLine: lastLogLine,
+                hasLoginForm: hasLoginForm,
+                jwtExpired: jwtExpired,
+                errorAlert: errorAlert
+            });
+        })();
+    """.trimIndent()
+
+    /**
+     * Cleanly clicks Disconnect on GPSBull /ota/remote so no orphan SignalR device session lingers.
+     */
+    fun gpsBullRemoteDisconnectJs(): String = """
+        (function() {
+            function isVis(el) {
+                if (!el) return false;
+                var st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                if (document.documentElement.clientWidth === 0) return true;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            }
+            var btn = Array.from(document.querySelectorAll('button')).find(function(b) {
+                return isVis(b) && !b.disabled && (b.innerText || b.textContent || '').trim().toLowerCase() === 'disconnect';
+            });
+            if (!btn) return 'NOT_CONNECTED';
+            btn.click();
+            return 'CLICKED_DISCONNECT';
+        })();
+    """.trimIndent()
+
     // ==================== WORKFLOW 3: RECEIPT DOWNLOAD & LETTER UPLOAD ====================
 
     /**

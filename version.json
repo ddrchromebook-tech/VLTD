@@ -1,8 +1,8 @@
 {
-  "versionCode": 18,
-  "versionName": "1.3.11",
-  "title": "VLTD Automation v1.3.11",
-  "changelog": "- Direct In-App Update (No Browser Redirect to GitHub): tapping Update Now downloads the signed APK directly inside the app with a live progress bar, verifies package name + monotonic versionCode + SHA-256 signing certificate, and launches Android's installer automatically (including auto-resuming installation immediately after enabling 'Allow from this source')\n- Includes all v1.3.10 fixes: unclipped full desktop single-page A4 (<= 80 KB) Fitment Receipt PDF & working mobile Browser Print button, GPSBull OTA Command Set ScrollArea auto-scrolling & ACTV poll wait, and all 4 live-verified Vahan upload DOM fixes",
-  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.11/VLTD-Automation-v1.3.11.apk",
-  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.11"
+  "versionCode": 19,
+  "versionName": "1.3.12",
+  "title": "VLTD Automation v1.3.12",
+  "changelog": "- GPSBull Remote Access + Live Console Pre-ACTV & Post-ACTV Verification: before AND after sending the ACTV command, automatically opens https://iotportal.gpsbull.com:8443/ota/remote, enters the 15-digit IMEI, connects the SignalR GETLIVE probe, and waits until the device is ONLINE and Live Console shows live / OK\n- Live Bottom-Bar Waiting Status: while a device is offline or not replying yet, displays continuous waiting & retry status in the bottom status strip and auto-retries Disconnect -> Connect until the device comes online (cancellable anytime via STOP), then confirms ACTV OK in Recent Commands\n- Includes direct in-app APK updates (no GitHub browser redirect), unclipped single-page A4 Fitment Receipt PDF/Print, and all live-verified Vahan upload fixes",
+  "apkUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/download/v1.3.12/VLTD-Automation-v1.3.12.apk",
+  "releaseUrl": "https://github.com/ddrchromebook-tech/VLTD/releases/tag/v1.3.12"
 }

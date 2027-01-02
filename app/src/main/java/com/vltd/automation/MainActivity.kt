@@ -1711,7 +1711,11 @@ class MainActivity : AppCompatActivity(), AutomationEngine.Listener {
                     "Vahan: Upload Fitment Letter"
                 else -> "Vahan Portal active • Both sessions preserved."
             }
-            PortalTab.GPSBULL -> "GPSBull OTA Portal • /ota/send ready"
+            PortalTab.GPSBULL -> when {
+                url.contains("/ota/remote", true) -> "GPSBull OTA • Remote Access / Live Console"
+                url.contains("/ota/send", true) -> "GPSBull OTA • Send Command ready"
+                else -> "GPSBull OTA Portal ready"
+            }
         }
     }
 
